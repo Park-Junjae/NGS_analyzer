@@ -46,6 +46,7 @@ import {
   normalizePattern,
   normalizeReadLimit,
   normalizeSeq,
+  openBrowserFastqStream,
   parseCsvLine,
   parseExpectedEdit,
   parseFileGroupWithStreamOpener,
@@ -59,7 +60,8 @@ import {
   sampleInRange,
   sanitizeSpreadsheetFormula,
   serializeSampleRange,
-  skippedGroupsForRange
+  skippedGroupsForRange,
+  wilsonCI95
 } from './core.js';
 import { buildZipBytes } from './zip.js';
 
@@ -92,6 +94,7 @@ const els = {
   drop: $('drop'),
   minQ: $('minQ'),
   minBaseQ: $('minBaseQ'),
+  trimQ: $('trimQ'),
   minLen: $('minLen'),
   readLimit: $('readLimit'),
   minIdentity: $('minIdentity'),
@@ -119,6 +122,7 @@ const els = {
   siteSelect: $('siteSelect'),
   cropSelect: $('cropSelect'),
   scaleSelect: $('scaleSelect'),
+  controlSelect: $('controlSelect'),
   zoomOutBtn: $('zoomOutBtn'),
   zoomInBtn: $('zoomInBtn'),
   zoomFitBtn: $('zoomFitBtn'),
@@ -151,6 +155,7 @@ const state = {
   alleleTopN: 12,
   allelePadding: 8,
   inspectedCell: null,
+  controlSampleBySite: new Map(),
   figureView: { scale: 1, fit: false, dragging: false, dragX: 0, dragY: 0, scrollLeft: 0, scrollTop: 0 }
 };
 
@@ -265,6 +270,7 @@ function captureFormSnapshot() {
     routingMode: els.routingMode.value,
     minQ: els.minQ.value,
     minBaseQ: els.minBaseQ.value,
+    trimQ: els.trimQ ? els.trimQ.value : '0',
     minLen: els.minLen.value,
     readLimit: els.readLimit.value,
     minIdentity: els.minIdentity.value,
@@ -296,6 +302,7 @@ function applyFormSnapshot(snap) {
   if (snap.routingMode != null) els.routingMode.value = snap.routingMode;
   if (snap.minQ != null) els.minQ.value = snap.minQ;
   if (snap.minBaseQ != null) els.minBaseQ.value = snap.minBaseQ;
+  if (snap.trimQ != null && els.trimQ) els.trimQ.value = snap.trimQ;
   if (snap.minLen != null) els.minLen.value = snap.minLen;
   if (snap.readLimit != null) els.readLimit.value = snap.readLimit;
   if (snap.minIdentity != null) els.minIdentity.value = snap.minIdentity;
@@ -437,10 +444,11 @@ function getSettings(referenceOverride) {
   return {
     minQ: Math.max(0, Number(els.minQ.value) || 0),
     minBaseQ: Math.max(0, Math.min(45, Number(els.minBaseQ?.value) || 0)),
+    trimQ: Math.max(0, Math.min(40, Number(els.trimQ?.value) || 0)),
     minLen: Math.max(1, Number(els.minLen.value) || 1),
     readLimit: normalizeReadLimit(els.readLimit.value),
     minIdentity: Math.max(0, Math.min(100, Number(els.minIdentity.value) || 0)) / 100,
-    minCoverage: Math.max(0, Math.min(100, Number(els.minCoverage?.value ?? 25) || 0)) / 100,
+    minCoverage: Math.max(0, Math.min(100, Number(els.minCoverage?.value ?? 70) || 0)) / 100,
     dropN: els.dropN.checked,
     autoPair: els.autoPair ? els.autoPair.checked : true,
     minDepth: Math.max(0, Number(els.minDepth.value) || 0),
@@ -763,6 +771,16 @@ function renderPreflight() {
   if (hasFiniteReadLimit(settings.readLimit)) warnings.push(`Read limit is active (${formatInt(settings.readLimit)}/sample) — frequencies reflect subset only.`);
   if (state.files.some((file) => /\.gz$/i.test(file.name)) && !('DecompressionStream' in window)) warnings.push('This browser cannot decompress FASTQ.GZ files.');
 
+  const nameCounts = new Map();
+  state.files.forEach((file) => {
+    const base = baseNameOf(file);
+    nameCounts.set(base, (nameCounts.get(base) || 0) + 1);
+  });
+  const dupBases = Array.from(nameCounts.entries()).filter(([, cnt]) => cnt > 1).map(([base]) => base);
+  if (dupBases.length) {
+    warnings.push(`Duplicate filename(s) across folders may merge or collide: ${dupBases.slice(0, 3).join(', ')}${dupBases.length > 3 ? ` (+${dupBases.length - 3} more)` : ''}.`);
+  }
+
   const statusReady = reference.length >= 20 && groups.length && (targetPositions.length || hasSpacerAnnotation) && !settings.targetWarning && !sampleRange.warning && !warnings.some((item) => item.startsWith('Site manifest'));
   els.preflightBadge.textContent = statusReady ? 'ready' : 'review';
   els.preflightBadge.className = `badge ${statusReady ? 'good' : 'warn'}`;
@@ -776,7 +794,7 @@ function renderPreflight() {
       <div class="preflight-row"><span>Samples (${groups.length})</span><strong>${escapeHtml(sampleText)}</strong></div>
       <div class="preflight-row"><span>Assay inference</span><strong>${escapeHtml(settings.targetSource)}</strong></div>
       <div class="preflight-row"><span>Targets</span><strong>${escapeHtml(formatTargetSet(settings.targets) || 'none')}</strong></div>
-      <div class="preflight-row"><span>QC &amp; Alignment</span><strong>meanQ≥${settings.minQ}, baseQ≥${settings.minBaseQ || 'off'}, id≥${formatPct(settings.minIdentity * 100, 0)}%, cov≥${formatPct(settings.minCoverage * 100, 0)}%, ${formatReadLimit(settings.readLimit)}</strong></div>
+      <div class="preflight-row"><span>QC &amp; Alignment</span><strong>meanQ≥${settings.minQ}, trimQ≥${settings.trimQ || 'off'}, baseQ≥${settings.minBaseQ || 'off'}, id≥${formatPct(settings.minIdentity * 100, 0)}%, cov≥${formatPct(settings.minCoverage * 100, 0)}%, ${formatReadLimit(settings.readLimit)}</strong></div>
       ${skippedGroups.length ? `<div class="preflight-row"><span>Filtered out</span><strong>${skippedGroups.length} sample(s) excluded by range</strong></div>` : ''}
     </div>
     ${warnings.length ? `<ul class="warning-list">${warnings.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : ''}
@@ -839,14 +857,7 @@ async function importSettingCsvFile(file) {
 // ---------------------------------------------------------------------------
 
 function openBrowserStreamFallback(file) {
-  const baseStream = file.stream();
-  if (/\.gz$/i.test(baseNameOf(file))) {
-    if (!('DecompressionStream' in window)) {
-      throw new Error('This browser cannot decompress gzip FASTQ files.');
-    }
-    return baseStream.pipeThrough(new DecompressionStream('gzip'));
-  }
-  return baseStream;
+  return openBrowserFastqStream(file);
 }
 
 function serializeSiteConfigsForWorker(siteConfigs) {
@@ -859,6 +870,7 @@ function serializeSiteConfigsForWorker(siteConfigs) {
     settings: {
       minQ: sc.settings.minQ,
       minBaseQ: sc.settings.minBaseQ,
+      trimQ: sc.settings.trimQ || 0,
       minLen: sc.settings.minLen,
       readLimit: sc.settings.readLimit,
       minIdentity: sc.settings.minIdentity,
@@ -1084,6 +1096,7 @@ async function runAnalysis() {
   state.labels.clear();
   state.selectedSample = '';
   state.selectedSiteId = siteConfigs[0].siteId;
+  state.controlSampleBySite.clear();
   state.sortByMax = false;
   state.overviewSort = { key: 'sample', direction: 'asc' };
   state.figureView = { scale: 1, fit: false, dragging: false, dragX: 0, dragY: 0, scrollLeft: 0, scrollTop: 0 };
@@ -1128,6 +1141,7 @@ async function runAnalysis() {
     state.selectedSiteId = run.sites[0]?.siteId || '';
     const active = currentSite();
     state.selectedSample = active?.samples[0]?.sample || '';
+    syncControlsToActiveSite();
     setProgress(100, `Analysis complete in ${elapsedSec}s.`);
     setRunBadge('done', 'good');
     els.exportBadge.textContent = 'ready';
@@ -1166,6 +1180,7 @@ function applyLiveTargetUpdate() {
       site.settings.targets = next.targets;
       site.settings.targetSource = next.targetSource;
       site.settings.targetWarning = next.targetWarning;
+      site.settings.minDepth = next.minDepth;
       site.settings.assayDetails = next.assayDetails;
       site.settings.spacerRegion = next.spacerRegion;
       site.settings.primeModel = next.primeModel;
@@ -1196,13 +1211,46 @@ function syncRunDerivedRows() {
   if (!run) return;
   run.sites.forEach((site) => {
     site.mutationRows = site.samples.flatMap((sample) => sample.positionRows.map((row) => ({ ...row, site: site.siteName, siteId: site.siteId, sample: sample.sample, label: labelFor(sample.sample) })));
-    site.alleleRows = site.samples.flatMap((sample) => sample.alleles.map((row) => ({ ...row, site: site.siteName, siteId: site.siteId, label: labelFor(sample.sample) })));
+    site.alleleRows = [];
     site.qcRows = site.samples.map((sample) => ({ site: site.siteName, siteId: site.siteId, sample: sample.sample, label: labelFor(sample.sample), ...sample.qc, files: sample.files.join('; '), warnings: sample.warnings.join('; ') }));
   });
   run.samples = currentSite()?.samples || [];
   run.mutationRows = run.sites.flatMap((site) => site.mutationRows);
-  run.alleleRows = run.sites.flatMap((site) => site.alleleRows);
+  run.alleleRows = [];
   run.qcRows = run.sites.flatMap((site) => site.qcRows);
+}
+
+function currentControlSample(site = currentSite()) {
+  if (!site || !site.samples || !site.samples.length) return '';
+  const selected = state.controlSampleBySite.get(site.siteId) || '';
+  return site.samples.some((s) => s.sample === selected) ? selected : '';
+}
+
+function syncControlSelect() {
+  if (!els.controlSelect) return;
+  const site = currentSite();
+  if (!site || !site.samples || !site.samples.length) {
+    els.controlSelect.innerHTML = '<option value="">Bg: Raw</option>';
+    els.controlSelect.value = '';
+    els.controlSelect.disabled = true;
+    return;
+  }
+  const activeCtrl = currentControlSample(site);
+  els.controlSelect.disabled = false;
+  els.controlSelect.innerHTML = [
+    '<option value="">Bg: Raw</option>',
+    ...site.samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${s.sample === activeCtrl ? 'selected' : ''}>Bg: -${escapeHtml(labelFor(s.sample))}</option>`)
+  ].join('');
+  els.controlSelect.value = activeCtrl;
+}
+
+function syncControlsToActiveSite() {
+  const site = currentSite();
+  if (site) {
+    els.signalMode.value = site.settings.signalMode || 'all';
+    els.expectedEdit.value = site.settings.expectedEdit?.label || '';
+  }
+  syncControlSelect();
 }
 
 function syncSiteSelect() {
@@ -1280,12 +1328,15 @@ function renderGuardrails() {
 
 function renderFigure() {
   syncSiteSelect();
+  syncControlSelect();
   const site = currentSite();
+  const activeCtrl = currentControlSample(site);
   const svg = site ? buildSvgFigure(site, {
     labelFor,
     sortByMax: state.sortByMax,
     cropMode: els.cropSelect?.value || 'full',
-    scaleMax: Number(els.scaleSelect?.value ?? 50)
+    scaleMax: Number(els.scaleSelect?.value ?? 50),
+    controlSample: activeCtrl || undefined
   }) : '';
 
   if (!svg) {
@@ -1305,7 +1356,7 @@ function renderFigure() {
 
   els.figureWrap.innerHTML = `<div class="figure-stage"><div class="figure-canvas" id="figureCanvas">${svg}</div></div>`;
   applyFigureView();
-  els.figureSubtitle.textContent = `${site.siteName} - ${getSignalLabel(site.settings.signalMode)} - ${site.samples.length} samples - ${site.reference.length} bp reference - ${site.settings.targetSource}`;
+  els.figureSubtitle.textContent = `${site.siteName} - ${getSignalLabel(site.settings.signalMode)} - ${site.samples.length} samples - ${site.reference.length} bp reference - ${site.settings.targetSource}${activeCtrl ? ` - Bg subtracted: ${labelFor(activeCtrl)}` : ''}`;
   updateFigureToolbar(true);
   renderCellInspector();
 }
@@ -1325,12 +1376,23 @@ function renderCellInspector() {
     return;
   }
   const refCnt = row.refReads != null ? row.refReads : Math.max(0, row.denominator - row.substitutionReads - row.deletionReads);
+  const ci = wilsonCI95(row.displayReads, row.denominator);
+  const obsBase = (b) => (row.refBase === b ? refCnt : (row[b] || 0));
+  const activeCtrl = currentControlSample(site);
+  const ctrlSample = activeCtrl ? site.samples.find((s) => s.sample === activeCtrl) : null;
+  const ctrlRow = ctrlSample?.positionRows[info.pos - 1] || null;
+  const deltaHtml = ctrlRow
+    ? (() => {
+      const delta = row.percent - ctrlRow.percent;
+      return ` · Δ vs ${escapeHtml(labelFor(activeCtrl))}: <strong>${delta >= 0 ? '+' : ''}${formatPct(delta, 2)}%</strong>`;
+    })()
+    : '';
   els.cellInspector.classList.add('show');
   els.cellInspector.innerHTML = `
     <div>
       <strong>${escapeHtml(labelFor(sample.sample))}</strong> · Pos <strong>${row.position}</strong> (${escapeHtml(row.refBase)}) ·
-      Signal: <strong>${formatPct(row.percent, 2)}%</strong> (${formatInt(row.displayReads)}/${formatInt(row.denominator)}) ·
-      Ref:${formatInt(refCnt)} · A:${formatInt(row.A)} C:${formatInt(row.C)} G:${formatInt(row.G)} T:${formatInt(row.T)} · Del:${formatInt(row.deletionReads)} Ins:${formatInt(row.insertionReads)}
+      Signal: <strong>${formatPct(row.percent, 2)}%</strong> (${formatInt(row.displayReads)}/${formatInt(row.denominator)}, 95% CI: [${formatPct(ci.pctLow, 2)}–${formatPct(ci.pctHigh, 2)}%])${deltaHtml} ·
+      Base calls: A:${formatInt(obsBase('A'))} C:${formatInt(obsBase('C'))} G:${formatInt(obsBase('G'))} T:${formatInt(obsBase('T'))}${row.N ? ` N:${formatInt(row.N)}` : ''} · Del:${formatInt(row.deletionReads)} Ins:${formatInt(row.insertionReads)}
     </div>
     <div class="btns">
       <button class="btn sm" id="inspectAlleleBtn" type="button">Inspect alleles</button>
@@ -1480,7 +1542,9 @@ function renderOverviewTab() {
   const run = state.results;
   const site = currentSite();
   const settings = site.settings;
+  const activeCtrl = currentControlSample(site);
   const expectedSummary = buildExpectedEditSummary(site, labelFor);
+  const beSamples = site.samples.filter((s) => s.qc.baseEditPurity);
   const peSamples = site.samples.filter((s) => s.qc.primeSummary);
 
   const peRowsHtml = peSamples.map((s) => {
@@ -1491,21 +1555,41 @@ function renderOverviewTab() {
         <td>${formatPct(pe.pureIntendedPct, 2)}% <span class="mono">(${formatInt(pe.pureIntendedReads)})</span></td>
         <td>${formatPct(pe.intendedWithUnwantedPct, 2)}% <span class="mono">(${formatInt(pe.intendedWithUnwantedReads)})</span></td>
         <td>${formatPct(pe.partialIntendedPct, 2)}% <span class="mono">(${formatInt(pe.partialIntendedReads)})</span></td>
+        <td>${formatPct(pe.partialIntendedWithUnwantedPct || 0, 2)}% <span class="mono">(${formatInt(pe.partialIntendedWithUnwantedReads || 0)})</span></td>
         <td>${formatPct(pe.unwantedOnlyPct, 2)}% <span class="mono">(${formatInt(pe.unwantedOnlyReads)})</span></td>
         <td>${formatPct(pe.uneditedPct, 2)}% <span class="mono">(${formatInt(pe.uneditedReads)})</span></td>
+        <td><span class="mono">${formatInt(pe.uncoveredReads || 0)} / ${formatInt(pe.evaluableReads ?? pe.alignedReads)}</span></td>
       </tr>
     `;
   }).join('');
 
-  const expectedRowsHtml = expectedSummary ? expectedSummary.rows.map((row) => `
+  const expectedRowsHtml = expectedSummary ? expectedSummary.rows.map((row) => {
+    const ci = wilsonCI95(row.expectedReads, row.denominator);
+    return `
     <tr>
       <td>${escapeHtml(row.sample)}</td>
       <td>${formatInt(row.expectedReads)}</td>
       <td>${formatInt(row.denominator)}</td>
-      <td>${formatPct(row.percent, 3)}%</td>
+      <td>${formatPct(row.percent, 3)}% <span class="mono">(${formatPct(ci.pctLow, 2)}–${formatPct(ci.pctHigh, 2)}%)</span></td>
       <td>${escapeHtml(row.topPosition ? `${row.topPosition.position} ${row.topPosition.refBase}, ${formatPct(row.topPosition.expectedEditPercent, 3)}%` : 'none')}</td>
     </tr>
-  `).join('') : '';
+  `;
+  }).join('') : '';
+
+  const bePurityRowsHtml = beSamples.map((s) => {
+    const be = s.qc.baseEditPurity;
+    return `
+      <tr>
+        <td><strong>${escapeHtml(labelFor(s.sample))}</strong></td>
+        <td><span class="mono">${escapeHtml(be.label)}</span></td>
+        <td>${formatPct(be.expectedPurePct, 2)}% <span class="mono">(${formatInt(be.expectedPureReads)})</span></td>
+        <td>${formatPct(be.expectedWithByproductPct, 2)}% <span class="mono">(${formatInt(be.expectedWithByproductReads)})</span></td>
+        <td>${formatPct(be.byproductOnlyPct, 2)}% <span class="mono">(${formatInt(be.byproductOnlyReads)})</span></td>
+        <td>${formatPct(be.uneditedScopePct, 2)}% <span class="mono">(${formatInt(be.uneditedScopeReads)})</span></td>
+        <td><strong>${formatPct(be.productPurityPct, 2)}%</strong></td>
+      </tr>
+    `;
+  }).join('');
 
   const siteRowsHtml = run.sites.length > 1 ? run.sites.map((item) => {
     const passed = item.samples.reduce((sum, s) => sum + s.qc.passedReads, 0);
@@ -1549,6 +1633,7 @@ function renderOverviewTab() {
       <div class="mini"><span>Signal</span><strong>${escapeHtml(getSignalLabel(settings.signalMode))}</strong></div>
       <div class="mini"><span>Target positions</span><strong>${escapeHtml(formatTargetSet(settings.targets) || 'none')}</strong></div>
       <div class="mini"><span>Target source</span><strong>${escapeHtml(settings.targetSource)}</strong></div>
+      ${activeCtrl ? `<div class="mini"><span>Heatmap background</span><strong>-${escapeHtml(labelFor(activeCtrl))}</strong></div>` : ''}
     </div>
 
     ${peSamples.length ? `
@@ -1558,7 +1643,7 @@ function renderOverviewTab() {
     </div>
     <div class="table-scroll" style="margin-bottom:12px">
       <table>
-        <thead><tr><th>sample</th><th>pure intended PE</th><th>intended + unwanted</th><th>partial intended</th><th>unwanted only</th><th>unedited WT</th></tr></thead>
+        <thead><tr><th>sample</th><th>pure intended PE</th><th>intended + unwanted</th><th>partial (clean)</th><th>partial + unwanted</th><th>unwanted only</th><th>unedited WT</th><th>uncovered / eval</th></tr></thead>
         <tbody>${peRowsHtml}</tbody>
       </table>
     </div>` : ''}
@@ -1579,8 +1664,20 @@ function renderOverviewTab() {
     </div>
     <div class="table-scroll" style="margin-bottom:12px">
       <table>
-        <thead><tr><th>sample</th><th>expected reads</th><th>covered target reads</th><th>current-target rate</th><th>top expected position</th></tr></thead>
+        <thead><tr><th>sample</th><th>expected reads</th><th>covered target reads</th><th>current-target rate (Wilson 95% CI)</th><th>top expected position</th></tr></thead>
         <tbody>${expectedRowsHtml}</tbody>
+      </table>
+    </div>` : ''}
+
+    ${beSamples.length ? `
+    <div class="section-toolbar">
+      <h3>Base Editing Read-Level Product Purity</h3>
+      <button class="btn sm" id="copyBePurityBtn" type="button">Copy for Excel / Prism</button>
+    </div>
+    <div class="table-scroll" style="margin-bottom:12px">
+      <table>
+        <thead><tr><th>sample</th><th>edit</th><th>pure expected</th><th>expected + byproduct</th><th>byproduct only</th><th>unedited</th><th>product purity</th></tr></thead>
+        <tbody>${bePurityRowsHtml}</tbody>
       </table>
     </div>` : ''}
 
@@ -1598,19 +1695,32 @@ function renderOverviewTab() {
 
   if ($('copyPeBtn')) {
     $('copyPeBtn').onclick = () => copyTsv(
-      ['sample', 'pure_intended_pct', 'pure_intended_reads', 'intended_with_unwanted_pct', 'partial_intended_pct', 'unwanted_only_pct', 'unedited_wt_pct'],
+      ['sample', 'pure_intended_pct', 'pure_intended_reads', 'intended_with_unwanted_pct', 'partial_clean_pct', 'partial_with_unwanted_pct', 'unwanted_only_pct', 'unedited_wt_pct', 'uncovered_reads', 'evaluable_reads'],
       peSamples.map((s) => {
         const pe = s.qc.primeSummary;
-        return [labelFor(s.sample), pe.pureIntendedPct.toFixed(3), pe.pureIntendedReads, pe.intendedWithUnwantedPct.toFixed(3), pe.partialIntendedPct.toFixed(3), pe.unwantedOnlyPct.toFixed(3), pe.uneditedPct.toFixed(3)];
+        return [labelFor(s.sample), pe.pureIntendedPct.toFixed(3), pe.pureIntendedReads, pe.intendedWithUnwantedPct.toFixed(3), pe.partialIntendedPct.toFixed(3), (pe.partialIntendedWithUnwantedPct || 0).toFixed(3), pe.unwantedOnlyPct.toFixed(3), pe.uneditedPct.toFixed(3), pe.uncoveredReads || 0, pe.evaluableReads ?? pe.alignedReads];
       }),
       $('copyPeBtn')
     );
   }
   if ($('copyExpectedBtn') && expectedSummary) {
     $('copyExpectedBtn').onclick = () => copyTsv(
-      ['sample', 'expected_reads', 'covered_target_reads', 'target_rate_pct', 'top_position'],
-      expectedSummary.rows.map((r) => [r.sample, r.expectedReads, r.denominator, r.percent.toFixed(4), r.topPosition ? `${r.topPosition.position}${r.topPosition.refBase}:${r.topPosition.expectedEditPercent.toFixed(3)}%` : '']),
+      ['sample', 'expected_reads', 'covered_target_reads', 'target_rate_pct', 'ci95_low_pct', 'ci95_high_pct', 'top_position'],
+      expectedSummary.rows.map((r) => {
+        const ci = wilsonCI95(r.expectedReads, r.denominator);
+        return [r.sample, r.expectedReads, r.denominator, r.percent.toFixed(4), ci.pctLow.toFixed(4), ci.pctHigh.toFixed(4), r.topPosition ? `${r.topPosition.position}${r.topPosition.refBase}:${r.topPosition.expectedEditPercent.toFixed(3)}%` : ''];
+      }),
       $('copyExpectedBtn')
+    );
+  }
+  if ($('copyBePurityBtn') && beSamples.length) {
+    $('copyBePurityBtn').onclick = () => copyTsv(
+      ['sample', 'edit', 'pure_expected_pct', 'pure_expected_reads', 'expected_with_byproduct_pct', 'byproduct_only_pct', 'unedited_pct', 'product_purity_pct'],
+      beSamples.map((s) => {
+        const be = s.qc.baseEditPurity;
+        return [labelFor(s.sample), be.label, be.expectedPurePct.toFixed(3), be.expectedPureReads, be.expectedWithByproductPct.toFixed(3), be.byproductOnlyPct.toFixed(3), be.uneditedScopePct.toFixed(3), be.productPurityPct.toFixed(3)];
+      }),
+      $('copyBePurityBtn')
     );
   }
   if ($('copyOverviewBtn')) {
@@ -1637,12 +1747,14 @@ function renderQcTab() {
       <td>${formatInt(sample.qc.droppedShort)}</td>
       <td>${formatInt(sample.qc.droppedN)}</td>
       <td>${formatInt(sample.qc.maskedBases || 0)}</td>
+      <td>${formatInt(sample.qc.trimmedBases || 0)}</td>
       <td>${formatInt(sample.qc.malformedRecords)}</td>
       <td>${formatInt(sample.qc.pairedReads || 0)}</td>
       <td>${formatInt(sample.qc.joinedPairs || 0)}</td>
       <td>${formatInt(sample.qc.unjoinedPairs || 0)}</td>
       <td>${formatInt(sample.qc.unpairedReads || 0)}</td>
       <td>${formatInt(sample.qc.noIndelReads)}</td>
+      <td>${formatInt(sample.qc.frameshiftIndelReads || 0)}</td>
       <td>${sample.qc.readLimitReached ? '<span class="badge warn">limited</span>' : '<span class="badge good">full</span>'}</td>
     </tr>
   `).join('');
@@ -1653,15 +1765,15 @@ function renderQcTab() {
     </div>
     <div class="table-scroll">
       <table>
-        <thead><tr><th>sample</th><th>estimated</th><th>parsed</th><th>QC-passed</th><th>aligned</th><th>low id</th><th>low cov</th><th>low Q</th><th>short</th><th>N drop</th><th>N mask</th><th>malformed</th><th>paired</th><th>joined</th><th>unjoined</th><th>unpaired</th><th>no-indel</th><th>limit</th></tr></thead>
+        <thead><tr><th>sample</th><th>estimated</th><th>parsed</th><th>QC-passed</th><th>aligned</th><th>low id</th><th>low cov</th><th>low Q</th><th>short</th><th>N drop</th><th>N mask</th><th>trimmed</th><th>malformed</th><th>paired</th><th>joined</th><th>unjoined</th><th>unpaired</th><th>no-indel</th><th>frameshift</th><th>limit</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
   `;
   if ($('copyQcBtn')) {
     $('copyQcBtn').onclick = () => copyTsv(
-      ['sample', 'estimated', 'parsed', 'passed', 'aligned', 'low_id', 'low_cov', 'low_q', 'short', 'n_drop', 'n_mask', 'malformed', 'paired', 'joined', 'unjoined', 'unpaired', 'no_indel'],
-      site.samples.map((s) => [labelFor(s.sample), s.qc.estimatedRecords, s.qc.parsedRecords, s.qc.passedReads, s.qc.alignedReads, s.qc.lowIdentityReads, s.qc.lowCoverageReads || 0, s.qc.droppedQuality, s.qc.droppedShort, s.qc.droppedN, s.qc.maskedBases || 0, s.qc.malformedRecords, s.qc.pairedReads || 0, s.qc.joinedPairs || 0, s.qc.unjoinedPairs || 0, s.qc.unpairedReads || 0, s.qc.noIndelReads]),
+      ['sample', 'estimated', 'parsed', 'passed', 'aligned', 'low_id', 'low_cov', 'low_q', 'short', 'n_drop', 'n_mask', 'trimmed_bases', 'malformed', 'paired', 'joined', 'unjoined', 'unpaired', 'no_indel', 'frameshift'],
+      site.samples.map((s) => [labelFor(s.sample), s.qc.estimatedRecords, s.qc.parsedRecords, s.qc.passedReads, s.qc.alignedReads, s.qc.lowIdentityReads, s.qc.lowCoverageReads || 0, s.qc.droppedQuality, s.qc.droppedShort, s.qc.droppedN, s.qc.maskedBases || 0, s.qc.trimmedBases || 0, s.qc.malformedRecords, s.qc.pairedReads || 0, s.qc.joinedPairs || 0, s.qc.unjoinedPairs || 0, s.qc.unpairedReads || 0, s.qc.noIndelReads, s.qc.frameshiftIndelReads || 0]),
       $('copyQcBtn')
     );
   }
@@ -2003,7 +2115,7 @@ function buildAllResultsZipEntries(run) {
   const usedSvgNames = new Set();
   const svgEntries = [];
   sites.forEach((site) => {
-    const svg = buildSvgFigure(site, figOpts);
+    const svg = buildSvgFigure(site, { ...figOpts, controlSample: currentControlSample(site) || undefined });
     if (!svg) return;
     let fileName = sites.length > 1 ? `amplicon_mutation_heatmap_${safeFileName(site.siteName)}.svg` : 'amplicon_mutation_heatmap.svg';
     if (usedSvgNames.has(fileName)) {
@@ -2025,9 +2137,9 @@ function buildAllResultsZipEntries(run) {
     { name: 'summary.mutations.csv', data: buildLegacyMutationSummaryCsv(run) },
     { name: 'summary.nonX_per_pos.mutations.csv', data: buildLegacyPerPositionMutationCsv(run) },
     { name: 'qc_read_counts.csv', data: buildQcCsv(run, labelFor) },
-    { name: 'amplicon_run_summary.json', data: buildSummaryJson(run, active, labelFor, { outputs: { figureSvg: figureSvgs[0] || 'amplicon_mutation_heatmap.svg', figureSvgs } }) },
+    { name: 'amplicon_run_summary.json', data: buildSummaryJson(run, active, labelFor, { outputs: { figureSvg: figureSvgs[0] || 'amplicon_mutation_heatmap.svg', figureSvgs, figurePng: null } }) },
     { name: 'amplicon_run_report.md', data: buildReport(run, active, labelFor) },
-    { name: 'amplicon_run_report.html', data: buildHtmlReport(run, active, figOpts) },
+    { name: 'amplicon_run_report.html', data: buildHtmlReport(run, active, { ...figOpts, controlSample: currentControlSample(active) || undefined }) },
     ...svgEntries
   ];
   return entries;
@@ -2046,7 +2158,8 @@ function exportByKind(kind) {
     labelFor,
     sortByMax: state.sortByMax,
     cropMode: els.cropSelect?.value || 'full',
-    scaleMax: Number(els.scaleSelect?.value ?? 50)
+    scaleMax: Number(els.scaleSelect?.value ?? 50),
+    controlSample: currentControlSample(active) || undefined
   };
   const fullFigOpts = { ...figOpts, cropMode: 'full' };
 
@@ -2128,6 +2241,7 @@ function loadDemo() {
   state.importedExtraSites = [];
   state.importedPrimaryRange = null;
   state.labels.clear();
+  state.controlSampleBySite.clear();
   els.runName.value = 'Demo base editing run';
   els.siteName.value = 'Primary site';
   els.referenceSeq.value = DEMO_REF;
@@ -2137,10 +2251,11 @@ function loadDemo() {
   els.minDepth.value = '100';
   els.minQ.value = '20';
   els.minBaseQ.value = '0';
+  if (els.trimQ) els.trimQ.value = '0';
   els.minLen.value = '30';
   els.readLimit.value = '';
   els.minIdentity.value = '80';
-  els.minCoverage.value = '25';
+  els.minCoverage.value = '70';
   els.sampleStart.value = '';
   els.sampleEnd.value = '';
   els.expectedSampleCount.value = '4';
@@ -2174,6 +2289,7 @@ async function loadPublicBenchmark() {
     state.importedExtraSites = [];
     state.importedPrimaryRange = null;
     state.labels.clear();
+    state.controlSampleBySite.clear();
     els.runName.value = PUBLIC_BENCHMARK.name;
     els.siteName.value = 'EMX1';
     els.referenceSeq.value = PUBLIC_BENCHMARK.reference;
@@ -2183,10 +2299,11 @@ async function loadPublicBenchmark() {
     els.minDepth.value = '100';
     els.minQ.value = '20';
     els.minBaseQ.value = '0';
+    if (els.trimQ) els.trimQ.value = '0';
     els.minLen.value = '30';
     els.readLimit.value = '25000';
     els.minIdentity.value = '80';
-    els.minCoverage.value = '25';
+    els.minCoverage.value = '70';
     els.sampleStart.value = '';
     els.sampleEnd.value = '';
     els.expectedSampleCount.value = '1';
@@ -2215,11 +2332,15 @@ async function loadPublicBenchmark() {
 
 function clearRun() {
   if (state.processing) return;
+  clearTimeout(liveTargetTimer);
+  clearTimeout(labelRenderTimer);
+  clearTimeout(autosaveTimer);
   state.files = [];
   state.results = null;
   state.importedExtraSites = [];
   state.importedPrimaryRange = null;
   state.labels.clear();
+  state.controlSampleBySite.clear();
   state.selectedSample = '';
   state.selectedSiteId = '';
   state.inspectedCell = null;
@@ -2233,10 +2354,11 @@ function clearRun() {
   els.minDepth.value = '100';
   els.minQ.value = '20';
   els.minBaseQ.value = '0';
+  if (els.trimQ) els.trimQ.value = '0';
   els.minLen.value = '30';
   els.readLimit.value = '';
   els.minIdentity.value = '80';
-  els.minCoverage.value = '25';
+  els.minCoverage.value = '70';
   els.sampleStart.value = '';
   els.sampleEnd.value = '';
   els.expectedSampleCount.value = '';
@@ -2246,6 +2368,7 @@ function clearRun() {
   els.dropN.checked = true;
   els.autoPair.checked = true;
   renderAssayFields();
+  syncControlSelect();
   setRunBadge('ready', '');
   setProgress(0, 'Add FASTQ files, then run the analysis.');
   setStep('setup', []);
@@ -2270,6 +2393,7 @@ function copySettings() {
     targetPositions: Array.from(settings.targets).sort((a, b) => a - b),
     minQ: settings.minQ,
     minBaseQ: settings.minBaseQ,
+    trimQ: settings.trimQ,
     minLen: settings.minLen,
     readLimit: hasFiniteReadLimit(settings.readLimit) ? settings.readLimit : 'all',
     minIdentity: settings.minIdentity,
@@ -2354,6 +2478,17 @@ function bindEvents() {
   $('sortBtn').onclick = () => { state.sortByMax = !state.sortByMax; renderFigure(); };
   els.cropSelect.onchange = renderFigure;
   els.scaleSelect.onchange = renderFigure;
+  if (els.controlSelect) {
+    els.controlSelect.onchange = () => {
+      const site = currentSite();
+      if (site) {
+        if (els.controlSelect.value) state.controlSampleBySite.set(site.siteId, els.controlSelect.value);
+        else state.controlSampleBySite.delete(site.siteId);
+      }
+      renderFigure();
+      renderTab();
+    };
+  }
   els.zoomOutBtn.onclick = () => setFigureScale(state.figureView.scale / 1.25);
   els.zoomInBtn.onclick = () => setFigureScale(state.figureView.scale * 1.25);
   els.zoomFitBtn.onclick = () => { state.figureView.fit = true; applyFigureView({ resetScroll: true }); };
@@ -2395,6 +2530,7 @@ function bindEvents() {
     const site = currentSite();
     state.selectedSample = site?.samples[0]?.sample || '';
     state.inspectedCell = null;
+    syncControlsToActiveSite();
     renderSummary();
     renderGuardrails();
     renderFigure();
@@ -2403,12 +2539,13 @@ function bindEvents() {
 
   els.signalMode.onchange = () => {
     if (state.results) {
-      getRunSites(state.results).forEach((site) => {
+      const site = currentSite();
+      if (site) {
         site.settings.signalMode = els.signalMode.value;
         site.samples.forEach((sample) => recomputeSampleSignal(sample, site.settings));
         site.maxPercent = Math.max(0, ...site.samples.map((s) => s.maxPercent));
-      });
-      syncRunDerivedRows();
+        syncRunDerivedRows();
+      }
     }
     renderPreflight();
     renderSummary();
@@ -2419,12 +2556,12 @@ function bindEvents() {
 
   els.expectedEdit.onchange = () => {
     if (state.results) {
-      const nextExp = parseExpectedEdit(els.expectedEdit.value);
-      getRunSites(state.results).forEach((site) => {
-        site.settings.expectedEdit = nextExp;
+      const site = currentSite();
+      if (site) {
+        site.settings.expectedEdit = parseExpectedEdit(els.expectedEdit.value);
         site.samples.forEach((sample) => recomputeSampleSignal(sample, site.settings));
-      });
-      syncRunDerivedRows();
+        syncRunDerivedRows();
+      }
     }
     renderPreflight();
     renderFigure();
@@ -2471,7 +2608,7 @@ function bindEvents() {
   els.routingMode.onchange = scheduleAutosave;
   els.runName.oninput = scheduleAutosave;
   els.autoPair.onchange = () => { renderFiles(); renderSummary(); scheduleAutosave(); };
-  [els.minQ, els.minBaseQ, els.minLen, els.readLimit, els.minIdentity, els.minCoverage, els.sampleStart, els.sampleEnd, els.expectedSampleCount, els.dropN].forEach((c) => {
+  [els.minQ, els.minBaseQ, els.trimQ, els.minLen, els.readLimit, els.minIdentity, els.minCoverage, els.sampleStart, els.sampleEnd, els.expectedSampleCount, els.dropN].filter(Boolean).forEach((c) => {
     const onParamChange = () => {
       if (c === els.sampleStart || c === els.sampleEnd) state.importedPrimaryRange = null;
       renderPreflight();

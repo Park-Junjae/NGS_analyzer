@@ -1,7 +1,7 @@
-// Single-source bioinformatics core for Amplicon Analyzer (v2.0.0)
+// Single-source bioinformatics core for Amplicon Analyzer (v2.1.0)
 // Shared identically across Browser Main Thread, Web Worker, and Node.js CLI/Tests.
 
-export const ENGINE_VERSION = '2.0.0';
+export const ENGINE_VERSION = '2.1.0';
 export const BASES = ['A', 'C', 'G', 'T', 'N'];
 export const READ_LIMIT_ALL = Number.MAX_SAFE_INTEGER;
 
@@ -48,8 +48,8 @@ export const SETTING_ALIASES = {
   signalMode: ['signal_mode', 'edit_signal', 'heatmap_signal']
 };
 
-const FASTQ_EXT_RE = /\.(fastq|fq|fastjoin|fastqjoin|fqjoin|join|txt)(\.gz)?$/i;
-const JOINED_EXT_RE = /\.(fastjoin|fastqjoin|fqjoin|join|txt)(\.gz)?$/i;
+const FASTQ_EXT_RE = /(?:(?:\.extendedFrags|\.assembled|[._]merged)?\.(?:fastq|fq)|\.(?:fastjoin|fastqjoin|fqjoin|join|txt))(\.gz)?$/i;
+const JOINED_EXT_RE = /(?:\.extendedFrags\.(?:fastq|fq)|\.assembled\.(?:fastq|fq)|[._]merged\.(?:fastq|fq)|\.(?:fastjoin|fastqjoin|fqjoin|join|txt))(\.gz)?$/i;
 const RAW_EXT_RE = /\.(fastq|fq)(\.gz)?$/i;
 
 // ---------------------------------------------------------------------------
@@ -154,10 +154,11 @@ export function normalizeSettings(raw = {}) {
   return {
     minQ: Math.max(0, Number(raw.minQ ?? 20) || 0),
     minBaseQ: Math.max(0, Math.min(45, Number(raw.minBaseQ ?? 0) || 0)),
+    trimQ: Math.max(0, Math.min(40, Number(raw.trimQ ?? 0) || 0)),
     minLen: Math.max(1, Number(raw.minLen ?? 30) || 1),
     readLimit: normalizeReadLimit(raw.readLimit),
     minIdentity: normalizeFraction(raw.minIdentity ?? 0.8, 0.8),
-    minCoverage: normalizeFraction(raw.minCoverage ?? 0.25, 0.25),
+    minCoverage: normalizeFraction(raw.minCoverage ?? 0.7, 0.7),
     dropN: raw.dropN !== false,
     autoPair: raw.autoPair !== false,
     minDepth: Math.max(0, Number(raw.minDepth ?? 0) || 0),
@@ -230,8 +231,14 @@ export function inferReadRole(name, allNames = [], options = {}) {
   if (inputKind(base) === 'joined') return 'single';
   const stem = stripFastqExtension(base);
 
-  if (/(^|[_\-.])R1([_\-.]|$)/i.test(stem) || /_R1_001$/i.test(stem)) return 'R1';
-  if (/(^|[_\-.])R2([_\-.]|$)/i.test(stem) || /_R2_001$/i.test(stem)) return 'R2';
+  // Prioritize terminal mate markers first so e.g. MSH6_R1_R2.fastq.gz resolves as R2
+  if (/(^|[_\-.])R1(?:_001)?$/i.test(stem)) return 'R1';
+  if (/(^|[_\-.])R2(?:_001)?$/i.test(stem)) return 'R2';
+
+  const r1Mid = /(^|[_\-.])R1(?=[_\-.]|$)/i.test(stem);
+  const r2Mid = /(^|[_\-.])R2(?=[_\-.]|$)/i.test(stem);
+  if (r1Mid && !r2Mid) return 'R1';
+  if (r2Mid && !r1Mid) return 'R2';
 
   const bare = parseBarePairCandidate(base);
   if (bare && bareMateContextMatches(base, allNames)) {
@@ -240,27 +247,59 @@ export function inferReadRole(name, allNames = [], options = {}) {
   return 'single';
 }
 
+function stripSingleMateTokenFromStem(stem) {
+  let out = stem
+    .replace(/(?:_S\d+)?_L\d{3}_R[12](?:_001)?$/i, '')
+    .replace(/(?:_S\d+)?_L\d{3}$/i, '');
+  if (out !== stem) return out;
+  if (/[_\-.]R[12](?:_001)?$/i.test(out)) {
+    return out.replace(/[_\-.]R[12](?:_001)?$/i, '');
+  }
+  if (/^R[12](?:_001)?[_\-.]/i.test(out) && !/[_\-.]R[12]/i.test(out.slice(2))) {
+    return out.replace(/^R[12](?:_001)?[_\-.]/i, '');
+  }
+  // Remove only the rightmost delimited R1/R2 marker
+  return out.replace(/^(.*)[_\-.]R[12](?=[_\-.]|$)([_\-.].*)?$/i, (_, prefix, suffix = '') => {
+    const cleanSuffix = suffix.replace(/^[_\-.]+/, '');
+    return prefix && cleanSuffix ? `${prefix}_${cleanSuffix}` : (prefix || cleanSuffix);
+  });
+}
+
 export function inferSampleName(name, allNames = [], options = {}) {
   let stem = stripFastqExtension(name);
   const autoPair = !options || options.autoPair !== false;
 
   if (autoPair) {
-    stem = stem
-      .replace(/_S\d+_L\d{3}_R[12](?:_001)?$/i, '')
-      .replace(/_S\d+_L\d{3}$/i, '')
-      .replace(/_R[12]_001$/i, '')
-      .replace(/[_\-.]R[12]$/i, '')
-      .replace(/(^|[_\-.])R[12](?=[_\-.]|$)/gi, '$1')
-      .replace(/^[_\-.]+|[_\-.]+$/g, '');
+    stem = stripSingleMateTokenFromStem(stem).replace(/^[_\-.]+|[_\-.]+$/g, '');
     const bare = parseBarePairCandidate(name);
     if (bare && bareMateContextMatches(name, allNames)) {
       stem = bare.prefix;
     }
   } else {
-    stem = stem.replace(/_S\d+_L\d{3}$/i, '');
+    stem = stem.replace(/(?:_S\d+)?_L\d{3}$/i, '');
   }
 
   return stem.replace(/[_\-.]{2,}/g, '_').replace(/\s+/g, '_') || 'sample';
+}
+
+export function pairMateKey(name, allNames = [], options = {}) {
+  const base = baseNameOf(name);
+  const stem = stripFastqExtension(base);
+  if (options && options.autoPair === false) return stem;
+
+  if (/(^|[_\-.])R[12](_001)?$/i.test(stem)) {
+    return stem.replace(/(^|[_\-.])R[12](_001)?$/i, (_, sep, tail = '') => (sep && tail ? `${sep}${tail.replace(/^_/, '')}` : tail));
+  }
+  const mid = /^(.*)([_\-.])R[12](?=[_\-.]|$)(.*)$/i.exec(stem);
+  if (mid) {
+    const suffix = mid[3] || '';
+    return mid[1] && suffix ? `${mid[1]}${suffix}` : (mid[1] || suffix);
+  }
+  const bare = parseBarePairCandidate(base);
+  if (bare && bareMateContextMatches(base, allNames)) {
+    return `${bare.prefix}${bare.had001 ? '_001' : ''}`;
+  }
+  return stem;
 }
 
 function isLikelyDateToken(digits) {
@@ -541,20 +580,30 @@ function parseRowBasedSettingRows(rows) {
   const site = normalizeSeq(args.get(siteKey));
   if (reference.length < 20) throw new Error(`Setting CSV reference ${referenceKey || ''} is missing or too short.`);
   if (!site) throw new Error(`Setting CSV site sequence ${siteKey || ''} is missing.`);
-  const siteIndex = reference.indexOf(site);
-  if (siteIndex < 0) throw new Error('Setting CSV site sequence was not found in the reference amplicon.');
+  const fwdIndex = reference.indexOf(site);
+  const revIndex = fwdIndex < 0 ? reference.indexOf(reverseComplement(site)) : -1;
+  if (fwdIndex < 0 && revIndex < 0) throw new Error('Setting CSV site sequence was not found in the reference amplicon.');
+  const isReverse = fwdIndex < 0;
   const optionText = opts.get(optsKey) || '';
   const lengthMatch = optionText.match(/--user_region_length\s+(\d+)/i);
   const offsetMatch = optionText.match(/--user_region_beg_offset\s+(\d+)/i);
-  const siteStart = siteIndex + 1;
+  const siteStart = (isReverse ? revIndex : fwdIndex) + 1;
   let targetStart = siteStart;
   let targetEnd = siteStart + site.length - 1;
   let targetSource = `site sequence ${siteKey}`;
   if (lengthMatch && offsetMatch) {
     const regionLength = Number(lengthMatch[1]);
     const beginOffset = Number(offsetMatch[1]);
-    targetStart = Math.max(1, siteStart - beginOffset);
-    targetEnd = Math.min(reference.length, targetStart + regionLength - 1);
+    if (!isReverse) {
+      // IBS align_mutations.py anchors user_region_beg_offset relative to pamStart (3' end - 2 bases)
+      const pamStart = siteStart + Math.max(0, site.length - 3);
+      targetStart = Math.max(1, pamStart - beginOffset);
+      targetEnd = Math.min(reference.length, targetStart + regionLength - 1);
+    } else {
+      const pamStart = siteStart + Math.min(2, Math.max(0, site.length - 1));
+      targetEnd = Math.min(reference.length, pamStart + beginOffset);
+      targetStart = Math.max(1, targetEnd - regionLength + 1);
+    }
     targetSource = `${optsKey || 'opts'} user region (${regionLength} bp, begin offset ${beginOffset})`;
   }
   const files = runRow.slice(4).map((value) => value.trim()).filter((value) => isFastqName(value));
@@ -570,8 +619,8 @@ function parseRowBasedSettingRows(rows) {
     assayValues: { type: 'custom' },
     expectedEdit: '',
     sampleStart: numbers.length ? numbers[0] : null,
-    sampleEnd: null,
-    expectedSampleCount: null,
+    sampleEnd: numbers.length ? numbers[numbers.length - 1] : null,
+    expectedSampleCount: numbers.length || null,
     preferredInput: '',
     signalMode: ''
   };
@@ -587,8 +636,8 @@ function parseRowBasedSettingRows(rows) {
     assayValues: {},
     expectedEdit: '',
     firstSample: singleSite.sampleStart,
-    lastSample: null,
-    expectedSampleCount: null,
+    lastSample: singleSite.sampleEnd,
+    expectedSampleCount: singleSite.expectedSampleCount,
     preferredInput: '',
     listedSampleCount: numbers.length,
     files,
@@ -874,8 +923,61 @@ export function parsePrimeEditToken(reference, token) {
     if (pos < 1) return null;
     return [{ type: 'substitution', position: pos, endPosition: pos, ref: match[2], alt: match[3], length: 1 }];
   }
-  // Range deletion: del61-63 or 61-63del
-  match = text.match(/^DEL(\d+)-(\d+)$/) || text.match(/^(\d+)-(\d+)DEL$/);
+  // MNP / complex multi-base replacement: 21CCC>ATG or CCC21ATG
+  match = text.match(/^(\d+):?([ACGT]{2,})>([ACGT]{2,})$/);
+  if (match) {
+    const start = Number(match[1]);
+    const refBases = match[2];
+    const altBases = match[3];
+    if (start < 1) return null;
+    return [{
+      type: 'delins',
+      position: start,
+      endPosition: start + refBases.length - 1,
+      ref: refBases,
+      alt: altBases,
+      length: Math.max(refBases.length, altBases.length),
+      explicitRef: refBases
+    }];
+  }
+  match = text.match(/^([ACGT]{2,})(\d+)>?([ACGT]{2,})$/);
+  if (match) {
+    const start = Number(match[2]);
+    const refBases = match[1];
+    const altBases = match[3];
+    if (start < 1) return null;
+    return [{
+      type: 'delins',
+      position: start,
+      endPosition: start + refBases.length - 1,
+      ref: refBases,
+      alt: altBases,
+      length: Math.max(refBases.length, altBases.length),
+      explicitRef: refBases
+    }];
+  }
+  // Complex delins: 21_23delinsATGTA, 21-23delinsATGTA, 21delinsATG
+  match = text.match(/^(\d+)[_\-](\d+)DELINS([ACGT]+)$/);
+  if (match) {
+    const s = Number(match[1]);
+    const e = Number(match[2]);
+    if (s < 1 || e < 1) return null;
+    const start = Math.min(s, e);
+    const end = Math.max(s, e);
+    const refSlice = reference.slice(Math.max(0, start - 1), end) || 'N'.repeat(end - start + 1);
+    const alt = match[3];
+    return [{ type: 'delins', position: start, endPosition: end, ref: refSlice, alt, length: Math.max(end - start + 1, alt.length) }];
+  }
+  match = text.match(/^(\d+)DELINS([ACGT]+)$/);
+  if (match) {
+    const pos = Number(match[1]);
+    if (pos < 1) return null;
+    const refSlice = reference.slice(Math.max(0, pos - 1), pos) || 'N';
+    const alt = match[2];
+    return [{ type: 'delins', position: pos, endPosition: pos, ref: refSlice, alt, length: alt.length }];
+  }
+  // Range deletion: del61-63, del61_63, 61-63del, 61_63del
+  match = text.match(/^DEL(\d+)[_\-](\d+)$/) || text.match(/^(\d+)[_\-](\d+)DEL$/);
   if (match) {
     const s = Number(match[1]);
     const e = Number(match[2]);
@@ -885,7 +987,7 @@ export function parsePrimeEditToken(reference, token) {
     const refSlice = reference.slice(Math.max(0, start - 1), end) || 'N'.repeat(end - start + 1);
     return [{ type: 'deletion', position: start, endPosition: end, ref: refSlice, alt: '-', length: end - start + 1 }];
   }
-  // Single deletion: del61, del61C, 61del, 61delC
+  // Single or sequence deletion: del61, del61C, 61del, 61delC, 61delATG
   match = text.match(/^DEL(\d+)([ACGT]+)?$/) || text.match(/^(\d+)DEL([ACGT]+)?$/);
   if (match) {
     const start = Number(match[1]);
@@ -894,7 +996,15 @@ export function parsePrimeEditToken(reference, token) {
     const length = bases.length > 1 ? bases.length : 1;
     const end = start + length - 1;
     const refSlice = bases || reference.slice(Math.max(0, start - 1), end) || 'N';
-    return [{ type: 'deletion', position: start, endPosition: end, ref: refSlice, alt: '-', length }];
+    return [{
+      type: 'deletion',
+      position: start,
+      endPosition: end,
+      ref: refSlice,
+      alt: '-',
+      length,
+      explicitRef: bases || ''
+    }];
   }
   // Insertion: 52_53insATG, 52insATG, ins52ATG (multi-base preserved as ONE canonical event!)
   match = text.match(/^(\d+)_\d+INS([ACGT]+)$/) || text.match(/^INS(\d+)([ACGT]+)$/) || text.match(/^(\d+)INS([ACGT]+)$/);
@@ -919,6 +1029,48 @@ export function parsePrimeEditList(reference, value) {
   return { edits, warnings };
 }
 
+function synthesizeEditedSequenceFromManual(reference, rawEdits) {
+  if (!reference || !rawEdits.length) return null;
+  const normalized = [];
+  for (const edit of rawEdits) {
+    if (edit.type === 'insertion') {
+      if (edit.position < 1 || edit.position > reference.length) return null;
+      normalized.push({ kind: 'ins', anchor: edit.position, alt: edit.alt });
+    } else if (edit.type === 'deletion') {
+      if (edit.position < 1 || edit.endPosition > reference.length) return null;
+      normalized.push({ kind: 'replace', start: edit.position, end: edit.endPosition, alt: '' });
+    } else if (edit.type === 'substitution') {
+      if (edit.position < 1 || edit.position > reference.length) return null;
+      normalized.push({ kind: 'replace', start: edit.position, end: edit.position, alt: edit.alt });
+    } else if (edit.type === 'delins') {
+      if (edit.position < 1 || edit.endPosition > reference.length) return null;
+      normalized.push({ kind: 'replace', start: edit.position, end: edit.endPosition, alt: edit.alt });
+    } else {
+      return null;
+    }
+  }
+  // Sort ascending and verify non-overlap so replacement slices compose unambiguously
+  const sorted = normalized.slice().sort((a, b) => (a.start ?? a.anchor) - (b.start ?? b.anchor));
+  for (let i = 1; i < sorted.length; i += 1) {
+    const prev = sorted[i - 1];
+    const curr = sorted[i];
+    if (prev.kind === 'ins' && curr.kind === 'ins' && prev.anchor === curr.anchor) return null;
+    if (prev.kind === 'ins' && curr.kind === 'replace' && prev.anchor >= curr.start && prev.anchor < curr.end) return null;
+    if (prev.kind === 'replace' && curr.kind === 'ins' && curr.anchor >= prev.start - 1 && curr.anchor <= prev.end) return null;
+    if (prev.kind === 'replace' && curr.kind === 'replace' && curr.start <= prev.end) return null;
+  }
+  let seq = reference;
+  const desc = normalized.slice().sort((a, b) => (b.start ?? b.anchor + 0.5) - (a.start ?? a.anchor + 0.5));
+  for (const op of desc) {
+    if (op.kind === 'ins') {
+      seq = seq.slice(0, op.anchor) + op.alt + seq.slice(op.anchor);
+    } else {
+      seq = seq.slice(0, op.start - 1) + op.alt + seq.slice(op.end);
+    }
+  }
+  return seq.length >= 20 ? seq : null;
+}
+
 function canonicalizeManualPrimeEdit(reference, edit) {
   if (!reference || !edit) return { edit, warning: '' };
   if (edit.type === 'substitution') {
@@ -931,14 +1083,18 @@ function canonicalizeManualPrimeEdit(reference, edit) {
     return { edit, warning: '' };
   }
   if (edit.type === 'deletion' && edit.position >= 1 && edit.endPosition <= reference.length) {
+    const actualRef = reference.slice(edit.position - 1, edit.endPosition);
+    const refWarning = edit.explicitRef && actualRef !== edit.explicitRef
+      ? `Prime editor mode: deletion ${formatEditLabel(edit)} reference mismatch (expected ${actualRef}, got ${edit.explicitRef}).`
+      : '';
     const delLen = edit.endPosition - edit.position + 1;
     const rawRead = reference.slice(0, edit.position - 1) + '-'.repeat(delLen) + reference.slice(edit.endPosition);
     const norm = leftAlignStrings(reference, rawRead);
     const collected = collectEdits({ alignedRef: norm.alignedRef, alignedRead: norm.alignedRead, refStartOffset: 0 });
     if (collected.items.length === 1 && collected.items[0].type === 'deletion') {
-      return { edit: collected.items[0], warning: '' };
+      return { edit: collected.items[0], warning: refWarning };
     }
-    return { edit, warning: '' };
+    return { edit, warning: refWarning };
   }
   if (edit.type === 'insertion' && edit.position >= 1 && edit.position < reference.length) {
     const rawRef = reference.slice(0, edit.position) + '-'.repeat(edit.alt.length) + reference.slice(edit.position);
@@ -950,6 +1106,14 @@ function canonicalizeManualPrimeEdit(reference, edit) {
     }
     return { edit, warning: '' };
   }
+  if (edit.type === 'delins' && edit.position >= 1 && edit.endPosition <= reference.length) {
+    const synth = synthesizeEditedSequenceFromManual(reference, [edit]);
+    if (synth) {
+      const aln = alignRead(reference, synth);
+      const collected = collectEdits(aln);
+      return { edit: collected.items, warning: '', expanded: true };
+    }
+  }
   return { edit, warning: '' };
 }
 
@@ -957,10 +1121,12 @@ export function buildPrimeModel(reference, values) {
   const intendedEdits = [];
   const warnings = [];
   const editedSequence = normalizeSeq(values.primeEditedSequence || '');
+  let intendedEditedSequence = '';
   if (editedSequence) {
     if (editedSequence.length < 20) {
       warnings.push('Prime editor mode: intended edited amplicon is shorter than 20 bp and was ignored.');
     } else {
+      intendedEditedSequence = editedSequence;
       const alignment = alignRead(reference, editedSequence);
       const edits = collectEdits(alignment).items;
       intendedEdits.push(...edits);
@@ -973,12 +1139,30 @@ export function buildPrimeModel(reference, values) {
     }
   }
   const parsedManual = parsePrimeEditList(reference, values.primeEdits || '');
-  for (const rawEdit of parsedManual.edits) {
-    const { edit, warning } = canonicalizeManualPrimeEdit(reference, rawEdit);
-    intendedEdits.push(edit);
-    if (warning) warnings.push(warning);
-  }
   warnings.push(...parsedManual.warnings);
+  if (parsedManual.edits.length) {
+    for (const rawEdit of parsedManual.edits) {
+      if ((rawEdit.type === 'substitution' || rawEdit.explicitRef) && rawEdit.position >= 1 && rawEdit.endPosition <= reference.length) {
+        const expectedSlice = reference.slice(rawEdit.position - 1, rawEdit.endPosition);
+        const given = rawEdit.type === 'substitution' ? rawEdit.ref : rawEdit.explicitRef;
+        if (given && expectedSlice !== given) {
+          warnings.push(`Prime editor mode: ${rawEdit.type} at pos ${rawEdit.position} reference mismatch (reference is ${expectedSlice}, specified ${given}).`);
+        }
+      }
+    }
+    const compositeSeq = !editedSequence ? synthesizeEditedSequenceFromManual(reference, parsedManual.edits) : null;
+    if (compositeSeq) {
+      intendedEditedSequence = compositeSeq;
+      const compositeAln = alignRead(reference, compositeSeq);
+      intendedEdits.push(...collectEdits(compositeAln).items);
+    } else {
+      for (const rawEdit of parsedManual.edits) {
+        const res = canonicalizeManualPrimeEdit(reference, rawEdit);
+        if (res.expanded && Array.isArray(res.edit)) intendedEdits.push(...res.edit);
+        else if (res.edit) intendedEdits.push(res.edit);
+      }
+    }
+  }
 
   const deduped = [];
   const seen = new Set();
@@ -1006,7 +1190,9 @@ export function buildPrimeModel(reference, values) {
     intendedPositions,
     ignorePositions,
     ignoreText: values.primeIgnore || '',
-    editedSequenceLength: editedSequence.length,
+    editedSequenceLength: editedSequence.length || intendedEditedSequence.length,
+    intendedEditedSequence,
+    refLength: reference.length,
     warnings
   };
 }
@@ -1015,7 +1201,9 @@ export function classifyEdit(edit, primeModel) {
   if (!primeModel) return 'unwanted';
   if (primeModel.intendedKeys && primeModel.intendedKeys.has(editKey(edit))) return 'intended';
   const start = edit.position || 0;
-  const end = edit.endPosition && edit.endPosition >= start ? edit.endPosition : start;
+  const end = edit.type === 'insertion'
+    ? (primeModel.refLength ? Math.min(primeModel.refLength, start + 1) : start + 1)
+    : (edit.endPosition && edit.endPosition >= start ? edit.endPosition : start);
   if (primeModel.ignorePositions && primeModel.ignorePositions.size) {
     let allIgnored = true;
     for (let p = start; p <= end; p += 1) {
@@ -1196,12 +1384,74 @@ export function medianFromHistogram(lengthCounts) {
   return sortedLengths[sortedLengths.length - 1] || 0;
 }
 
-export function normalizeReadId(header) {
-  return String(header || '')
+export function normalizeReadId(header, stripBareSuffix = false) {
+  let id = String(header || '')
     .replace(/^@/, '')
     .split(/\s+/)[0]
     .replace(/\/[12]$/, '')
     .replace(/[_\-.]R[12]$/, '');
+  if (stripBareSuffix) {
+    id = id.replace(/[_\-][12]$/, '');
+  }
+  return id;
+}
+
+export function detectPhredOffset(qualStrings) {
+  let minAscii = 255;
+  let maxAscii = 0;
+  let inspected = 0;
+  for (const raw of qualStrings || []) {
+    const q = String(raw || '').trim();
+    if (!q) continue;
+    inspected += 1;
+    for (let i = 0; i < q.length; i += 1) {
+      const code = q.charCodeAt(i);
+      if (code < minAscii) minAscii = code;
+      if (code > maxAscii) maxAscii = code;
+      if (code < 59) return 33; // Characters < ';' only exist in Phred+33
+    }
+  }
+  if (inspected > 0 && minAscii >= 64 && maxAscii >= 79) return 64;
+  return 33;
+}
+
+export function normalizeQualToPhred33(qual, offset = 33) {
+  const q = String(qual || '').trim();
+  if (offset !== 64 || !q) return q;
+  let out = '';
+  for (let i = 0; i < q.length; i += 1) {
+    out += String.fromCharCode(Math.max(33, Math.min(126, q.charCodeAt(i) - 31)));
+  }
+  return out;
+}
+
+export function trimTailByMott(seq, qual, trimQ) {
+  const cutoff = Number(trimQ) || 0;
+  if (cutoff <= 0 || !seq || !qual || seq.length !== qual.length) {
+    return { sequence: seq, quality: qual, trimmedBases: 0 };
+  }
+  // Exact prefix-maximum Mott trimming: argmax_k sum_{i=0..k-1} (q_i - cutoff)
+  let cumulative = 0;
+  let maxPrefix = 0;
+  let bestLen = 0;
+  for (let i = 0; i < seq.length; i += 1) {
+    cumulative += qScore(qual[i]) - cutoff;
+    if (cumulative >= maxPrefix) {
+      maxPrefix = cumulative;
+      bestLen = i + 1;
+    }
+  }
+  if (maxPrefix <= 0) {
+    return { sequence: '', quality: '', trimmedBases: seq.length };
+  }
+  if (bestLen >= seq.length) {
+    return { sequence: seq, quality: qual, trimmedBases: 0 };
+  }
+  return {
+    sequence: seq.slice(0, bestLen),
+    quality: qual.slice(0, bestLen),
+    trimmedBases: seq.length - bestLen
+  };
 }
 
 export function emptyParsedGroup() {
@@ -1214,6 +1464,8 @@ export function emptyParsedGroup() {
     droppedQuality: 0,
     droppedN: 0,
     maskedBases: 0,
+    trimmedBases: 0,
+    phredOffset: 33,
     readLimitReached: false,
     unique: new Map(),
     meanQualityParts: [],
@@ -1248,6 +1500,8 @@ export function mergeParsed(target, parsed) {
   target.droppedQuality += parsed.droppedQuality || 0;
   target.droppedN += parsed.droppedN || 0;
   target.maskedBases += parsed.maskedBases || 0;
+  target.trimmedBases = (target.trimmedBases || 0) + (parsed.trimmedBases || 0);
+  if (parsed.phredOffset === 64) target.phredOffset = 64;
   target.readLimitReached = target.readLimitReached || !!parsed.readLimitReached;
   target.totalQuality += parsed.totalQuality || 0;
   target.qualityReads += parsed.qualityReads || 0;
@@ -1275,24 +1529,33 @@ export function mergeParsed(target, parsed) {
   }
 }
 
-export function addReadToParsed(parsed, seqLine, qualLine, settings) {
+export function addReadToParsed(parsed, seqLine, qualLine, settings, opts = {}) {
   parsed.totalRecords += 1;
   let seq = normalizeSeq(seqLine);
   const rawSeqTrimmed = String(seqLine || '').trim();
-  const qual = String(qualLine || '').trim();
-  if (!seq || seq.length !== rawSeqTrimmed.length || qual.length < seq.length) {
+  let qSlice = normalizeQualToPhred33(qualLine, opts.phredOffset || parsed.phredOffset || 33);
+  if (!seq || seq.length !== rawSeqTrimmed.length || qSlice.length !== seq.length) {
     parsed.malformedRecords += 1;
     return false;
   }
+
+  const trimQ = Number(settings.trimQ) || 0;
+  if (trimQ > 0) {
+    const trimmed = trimTailByMott(seq, qSlice, trimQ);
+    seq = trimmed.sequence;
+    qSlice = trimmed.quality;
+    parsed.trimmedBases += trimmed.trimmedBases;
+  }
+
   if (seq.length < settings.minLen) {
     parsed.droppedShort += 1;
     return false;
   }
-  if (settings.dropN && seq.includes('N')) {
+  if (settings.dropN && !opts.skipRawDropN && seq.includes('N')) {
     parsed.droppedN += 1;
     return false;
   }
-  const qSlice = qual.slice(0, seq.length);
+
   const meanQ = meanQuality(qSlice);
   parsed.totalQuality += meanQ;
   parsed.qualityReads += 1;
@@ -1330,43 +1593,111 @@ export function addReadToParsed(parsed, seqLine, qualLine, settings) {
   return true;
 }
 
-// Robust 4-line FASTQ state-machine iterator over string chunks or ReadableStream
-async function* iterateFastqRecordsFromChunks(chunkIterable) {
-  let buffer = '';
-  let state = 0; // 0: expect @header, 1: seq, 2: +, 3: qual
+// Hardened FASTQ state-machine iterator: strips UTF-8 BOM, skips whitespace-only lines,
+// supports wrapped multi-line sequence/quality blocks, and recovers cleanly at next @header.
+function createFastqRecordStateMachine() {
+  let state = 0; // 0: expect @header, 1: seq (1+ lines until '+'), 2: qual (1+ lines until >= seq.length)
   let header = '';
   let seq = '';
+  let seqLines = 0;
   let plus = '';
+  let qual = '';
+  let sawFirstLine = false;
 
-  const processLine = (rawLine) => {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    if (state === 0) {
-      if (!line) return null; // safely skip stray blank lines between records
-      header = line;
-      state = 1;
-      return null;
-    }
-    if (state === 1) {
-      seq = line;
-      state = 2;
-      return null;
-    }
-    if (state === 2) {
-      plus = line;
-      state = 3;
-      return null;
-    }
-    const qual = line;
-    state = 0;
-    const validHeader = header.startsWith('@') && plus.startsWith('+');
-    return {
-      valid: validHeader,
+  const finalizeCurrent = (validOverride = null) => {
+    const valid = validOverride !== null
+      ? validOverride
+      : (header.startsWith('@') && plus.startsWith('+') && seq.length > 0 && qual.length === seq.length);
+    const rec = {
+      valid,
       header,
-      id: validHeader ? normalizeReadId(header) : '',
+      id: valid ? normalizeReadId(header) : '',
       sequence: seq,
       quality: qual
     };
+    state = 0;
+    header = '';
+    seq = '';
+    seqLines = 0;
+    plus = '';
+    qual = '';
+    return rec;
   };
+
+  return {
+    feed(rawLine) {
+      const emitted = [];
+      let line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+      if (!sawFirstLine) {
+        sawFirstLine = true;
+        if (line.charCodeAt(0) === 0xFEFF) line = line.slice(1);
+      }
+
+      if (state === 0) {
+        if (!line.trim()) return emitted;
+        header = line;
+        seq = '';
+        seqLines = 0;
+        plus = '';
+        qual = '';
+        state = 1;
+        return emitted;
+      }
+
+      if (state === 1) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('+')) {
+          plus = line;
+          state = 2;
+          return emitted;
+        }
+        // Recover if an earlier corrupted record omitted '+'/'qual' and a fresh @header arrived
+        if (seqLines > 0 && trimmed.startsWith('@')) {
+          emitted.push(finalizeCurrent(false));
+          header = line;
+          seq = '';
+          seqLines = 0;
+          plus = '';
+          qual = '';
+          state = 1;
+          return emitted;
+        }
+        seq += trimmed;
+        seqLines += 1;
+        return emitted;
+      }
+
+      // state === 2: reading quality lines
+      const trimmed = line.trim();
+      if (qual.length > 0 && qual.length < seq.length && trimmed.startsWith('@') && (seqLines === 1 || /[:\s]/.test(trimmed))) {
+        emitted.push(finalizeCurrent(false));
+        header = line;
+        seq = '';
+        seqLines = 0;
+        plus = '';
+        qual = '';
+        state = 1;
+        return emitted;
+      }
+
+      qual += trimmed;
+      if (qual.length >= seq.length) {
+        emitted.push(finalizeCurrent(null));
+      } else if (!trimmed && seqLines === 1) {
+        emitted.push(finalizeCurrent(false));
+      }
+      return emitted;
+    },
+    flush() {
+      if (state === 0) return null;
+      return finalizeCurrent(false);
+    }
+  };
+}
+
+async function* iterateFastqRecordsFromChunks(chunkIterable) {
+  let buffer = '';
+  const sm = createFastqRecordStateMachine();
 
   for await (const chunk of chunkIterable) {
     buffer += chunk;
@@ -1376,75 +1707,231 @@ async function* iterateFastqRecordsFromChunks(chunkIterable) {
       if (nl === -1) break;
       const line = buffer.slice(start, nl);
       start = nl + 1;
-      const rec = processLine(line);
-      if (rec) yield rec;
+      for (const rec of sm.feed(line)) yield rec;
     }
     buffer = buffer.slice(start);
   }
-  if (buffer.length > 0 || state !== 0) {
-    if (buffer.length > 0) {
-      const rec = processLine(buffer);
-      if (rec) yield rec;
-    }
-    if (state !== 0) {
-      // Truncated trailing FASTQ record
-      yield { valid: false, header, id: '', sequence: seq, quality: '' };
-    }
+  if (buffer.length > 0) {
+    for (const rec of sm.feed(buffer)) yield rec;
   }
+  const trailing = sm.flush();
+  if (trailing) yield trailing;
 }
 
 function iterateFastqRecordsSync(text) {
   const records = [];
   const raw = String(text || '');
+  const sm = createFastqRecordStateMachine();
   let start = 0;
-  let state = 0;
-  let header = '';
-  let seq = '';
-  let plus = '';
-
-  const processLine = (rawLine) => {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    if (state === 0) {
-      if (!line) return;
-      header = line;
-      state = 1;
-      return;
-    }
-    if (state === 1) {
-      seq = line;
-      state = 2;
-      return;
-    }
-    if (state === 2) {
-      plus = line;
-      state = 3;
-      return;
-    }
-    const qual = line;
-    state = 0;
-    const valid = header.startsWith('@') && plus.startsWith('+');
-    records.push({
-      valid,
-      header,
-      id: valid ? normalizeReadId(header) : '',
-      sequence: seq,
-      quality: qual
-    });
-  };
 
   while (start < raw.length) {
     const nl = raw.indexOf('\n', start);
     if (nl === -1) {
-      processLine(raw.slice(start));
+      for (const rec of sm.feed(raw.slice(start))) records.push(rec);
       break;
     }
-    processLine(raw.slice(start, nl));
+    for (const rec of sm.feed(raw.slice(start, nl))) records.push(rec);
     start = nl + 1;
   }
-  if (state !== 0) {
-    records.push({ valid: false, header, id: '', sequence: seq, quality: '' });
-  }
+  const trailing = sm.flush();
+  if (trailing) records.push(trailing);
   return records;
+}
+
+function parseBgzfBlockSize(bytes) {
+  if (bytes.length < 18) return 0;
+  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b || bytes[2] !== 0x08 || !(bytes[3] & 0x04)) return 0;
+  const xlen = bytes[10] | (bytes[11] << 8);
+  const end = Math.min(bytes.length, 12 + xlen);
+  let p = 12;
+  while (p + 4 <= end) {
+    const si1 = bytes[p];
+    const si2 = bytes[p + 1];
+    const slen = bytes[p + 2] | (bytes[p + 3] << 8);
+    if (si1 === 0x42 && si2 === 0x43 && slen === 2 && p + 6 <= end) {
+      const bsize = (bytes[p + 4] | (bytes[p + 5] << 8)) + 1;
+      return bsize >= 20 ? bsize : 0;
+    }
+    p += 4 + slen;
+  }
+  return 0;
+}
+
+async function decompressGzipBlobCollect(blob) {
+  const ds = new DecompressionStream('gzip');
+  const reader = blob.stream().pipeThrough(ds).getReader();
+  const chunks = [];
+  let completed = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        completed = true;
+        break;
+      }
+      if (value && value.byteLength) chunks.push(value);
+    }
+    return chunks;
+  } finally {
+    if (!completed) {
+      await reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
+  }
+}
+
+async function findGzipMemberCandidates(blob) {
+  const size = blob.size || 0;
+  const candidates = [0];
+  const CHUNK_SIZE = 262144;
+  for (let offset = 0; offset < size; offset += CHUNK_SIZE) {
+    const end = Math.min(size, offset + CHUNK_SIZE + 3);
+    const buf = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+    const limit = Math.min(buf.length - 4, CHUNK_SIZE - 1);
+    for (let i = 0; i <= limit; i += 1) {
+      if (buf[i] === 0x1f && buf[i + 1] === 0x8b && buf[i + 2] === 0x08 && (buf[i + 3] & 0xe0) === 0) {
+        const pos = offset + i;
+        if (pos >= 18) candidates.push(pos);
+      }
+    }
+  }
+  candidates.push(size);
+  return candidates;
+}
+
+async function openMultiMemberGzipStream(blob) {
+  const size = blob.size || 0;
+  const candidates = await findGzipMemberCandidates(blob);
+  if (candidates.length <= 2) {
+    return blob.stream().pipeThrough(new DecompressionStream('gzip'));
+  }
+  let memberIdx = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      try {
+        while (memberIdx < candidates.length - 1) {
+          const startPos = candidates[memberIdx];
+          let decoded = false;
+          let lastError = null;
+          for (let endIdx = memberIdx + 1; endIdx < candidates.length; endIdx += 1) {
+            const endPos = candidates[endIdx];
+            const slice = blob.slice(startPos, endPos);
+            const isFinal = endIdx === candidates.length - 1;
+            if (isFinal && (endPos - startPos) > 16 * 1024 * 1024) {
+              const reader = slice.stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+              let completed = false;
+              try {
+                while (true) {
+                  const { value, done } = await reader.read();
+                  if (done) {
+                    completed = true;
+                    break;
+                  }
+                  if (value && value.byteLength) controller.enqueue(value);
+                }
+                memberIdx = endIdx;
+                decoded = true;
+                controller.close();
+                return;
+              } catch (err) {
+                lastError = err;
+              } finally {
+                if (!completed) await reader.cancel().catch(() => {});
+                reader.releaseLock();
+              }
+              break;
+            }
+            try {
+              const chunks = await decompressGzipBlobCollect(slice);
+              memberIdx = endIdx;
+              decoded = true;
+              if (chunks.length) {
+                for (const chunk of chunks) controller.enqueue(chunk);
+                return;
+              }
+              break;
+            } catch (err) {
+              lastError = err;
+            }
+          }
+          if (!decoded) {
+            const rem = new Uint8Array(await blob.slice(startPos, Math.min(size, startPos + 4096)).arrayBuffer());
+            if (size - startPos <= 4096 && rem.every((b) => b === 0)) {
+              memberIdx = candidates.length - 1;
+              break;
+            }
+            throw lastError || new Error('Failed to decompress multi-member gzip stream.');
+          }
+        }
+        controller.close();
+      } catch (err) {
+        controller.error(err);
+      }
+    }
+  });
+}
+
+// RFC 1952 multi-member gzip & BGZF streaming reader for browsers.
+// Chromium's DecompressionStream('gzip') errors after member 1 on Illumina bcl2fastq / pigz / bgzip .fastq.gz files.
+export async function openBrowserFastqStream(file, forceGzip = null) {
+  const isGz = forceGzip != null ? !!forceGzip : /\.gz$/i.test(baseNameOf(file));
+  if (!isGz) return file.stream();
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('This browser cannot decompress gzip FASTQ files. Please use uncompressed .fastq files.');
+  }
+  const size = file.size || 0;
+  if (size < 18) return file.stream().pipeThrough(new DecompressionStream('gzip'));
+
+  const head = new Uint8Array(await file.slice(0, Math.min(size, 64)).arrayBuffer());
+  if (head[0] !== 0x1f || head[1] !== 0x8b) {
+    return file.stream().pipeThrough(new DecompressionStream('gzip'));
+  }
+
+  if (parseBgzfBlockSize(head) > 0) {
+    let pos = 0;
+    return new ReadableStream({
+      async pull(controller) {
+        try {
+          while (pos < size) {
+            const hdr = new Uint8Array(await file.slice(pos, Math.min(size, pos + 64)).arrayBuffer());
+            const bsize = parseBgzfBlockSize(hdr);
+            if (!bsize || pos + bsize > size) {
+              const tailStream = await openMultiMemberGzipStream(file.slice(pos));
+              const tailReader = tailStream.getReader();
+              let tailDone = false;
+              try {
+                while (true) {
+                  const { value, done } = await tailReader.read();
+                  if (done) {
+                    tailDone = true;
+                    break;
+                  }
+                  if (value && value.byteLength) controller.enqueue(value);
+                }
+              } finally {
+                if (!tailDone) await tailReader.cancel().catch(() => {});
+                tailReader.releaseLock();
+              }
+              pos = size;
+              controller.close();
+              return;
+            }
+            const chunks = await decompressGzipBlobCollect(file.slice(pos, pos + bsize));
+            pos += bsize;
+            if (chunks.length) {
+              for (const chunk of chunks) controller.enqueue(chunk);
+              return;
+            }
+          }
+          controller.close();
+        } catch (err) {
+          controller.error(err);
+        }
+      }
+    });
+  }
+
+  return openMultiMemberGzipStream(file);
 }
 
 async function* textChunksFromStream(stream) {
@@ -1475,21 +1962,55 @@ export async function parseFastqStream(stream, settings, onRecordTick, options =
   const isCancelled = options.isCancelled || null;
   const parsed = emptyParsedGroup();
   const limit = normalizeReadLimit(settings.readLimit);
-  for await (const rec of iterateFastqRecordsFromChunks(textChunksFromStream(stream))) {
-    if (isCancelled && isCancelled()) throw new Error('Analysis was canceled.');
-    if (parsed.totalRecords >= limit) {
-      parsed.readLimitReached = true;
-      break;
-    }
+  const warmup = [];
+  let offsetResolved = false;
+
+  const processRecord = (rec) => {
     parsed.estimatedRecords += 1;
     if (!rec.valid) {
       parsed.totalRecords += 1;
       parsed.malformedRecords += 1;
-      continue;
+      return;
     }
     addReadToParsed(parsed, rec.sequence, rec.quality, settings);
+  };
+
+  for await (const rec of iterateFastqRecordsFromChunks(textChunksFromStream(stream))) {
+    if (isCancelled && isCancelled()) throw new Error('Analysis was canceled.');
+    if (parsed.totalRecords + (offsetResolved ? 0 : warmup.length) >= limit) {
+      parsed.readLimitReached = true;
+      break;
+    }
+    if (!offsetResolved) {
+      warmup.push(rec);
+      if (warmup.length >= 100) {
+        parsed.phredOffset = detectPhredOffset(warmup.filter((r) => r.valid).map((r) => r.quality));
+        if (parsed.phredOffset === 64) {
+          parsed.warnings.push('Detected Phred+64 quality encoding; normalized scores to Phred+33');
+        }
+        offsetResolved = true;
+        for (const item of warmup) processRecord(item);
+        warmup.length = 0;
+      }
+      continue;
+    }
+    processRecord(rec);
     if (onRecordTick && parsed.totalRecords % 10000 === 0) onRecordTick(parsed.totalRecords);
     if (yieldFn && parsed.totalRecords % 5000 === 0) await yieldFn();
+  }
+
+  if (!offsetResolved && warmup.length) {
+    parsed.phredOffset = detectPhredOffset(warmup.filter((r) => r.valid).map((r) => r.quality));
+    if (parsed.phredOffset === 64) {
+      parsed.warnings.push('Detected Phred+64 quality encoding; normalized scores to Phred+33');
+    }
+    for (const item of warmup) {
+      if (parsed.totalRecords >= limit) {
+        parsed.readLimitReached = true;
+        break;
+      }
+      processRecord(item);
+    }
   }
   return finalizeParsed(parsed);
 }
@@ -1499,6 +2020,10 @@ export function parseFastqText(text, settings) {
   const limit = normalizeReadLimit(settings.readLimit);
   const records = iterateFastqRecordsSync(text);
   parsed.estimatedRecords = records.length;
+  parsed.phredOffset = detectPhredOffset(records.slice(0, 100).filter((r) => r.valid).map((r) => r.quality));
+  if (parsed.phredOffset === 64) {
+    parsed.warnings.push('Detected Phred+64 quality encoding; normalized scores to Phred+33');
+  }
   for (const rec of records) {
     if (parsed.totalRecords >= limit) {
       parsed.readLimitReached = true;
@@ -1514,14 +2039,293 @@ export function parseFastqText(text, settings) {
   return finalizeParsed(parsed);
 }
 
+// Precomputed Edgar & Flyvbjerg (2015) Bayesian Phred posterior lookup tables (Q 0..45)
+const PHRED_LUT_MAX = 45;
+const PHRED_LUT_STRIDE = PHRED_LUT_MAX + 1;
+const AGREE_Q_LUT = new Uint8Array(PHRED_LUT_STRIDE * PHRED_LUT_STRIDE);
+const DISAGREE_Q_LUT = new Uint8Array(PHRED_LUT_STRIDE * PHRED_LUT_STRIDE);
+
+(function initBayesianPhredLuts() {
+  for (let q1 = 0; q1 <= PHRED_LUT_MAX; q1 += 1) {
+    const p1 = Math.min(0.75, Math.pow(10, -q1 / 10));
+    for (let q2 = 0; q2 <= PHRED_LUT_MAX; q2 += 1) {
+      const p2 = Math.min(0.75, Math.pow(10, -q2 / 10));
+      const idx = q1 * PHRED_LUT_STRIDE + q2;
+
+      const agreeErrNum = (p1 * p2) / 3;
+      const agreeDen = (1 - p1) * (1 - p2) + agreeErrNum;
+      const pAgreeWrong = agreeDen > 0 ? Math.min(1, Math.max(1e-12, agreeErrNum / agreeDen)) : 1;
+      AGREE_Q_LUT[idx] = Math.max(0, Math.min(41, Math.round(-10 * Math.log10(pAgreeWrong))));
+
+      const hi = Math.max(q1, q2);
+      const lo = Math.min(q1, q2);
+      const pHi = Math.min(0.75, Math.pow(10, -hi / 10));
+      const pLo = Math.min(0.75, Math.pow(10, -lo / 10));
+      const disErrNum = pHi * (1 - pLo / 3);
+      const disDen = (1 - pHi) * pLo + disErrNum;
+      const pDisWrong = disDen > 0 ? Math.min(1, Math.max(1e-12, disErrNum / disDen)) : 1;
+      DISAGREE_Q_LUT[idx] = Math.max(2, Math.min(41, Math.round(-10 * Math.log10(pDisWrong))));
+    }
+  }
+})();
+
+function consensusBaseCall(b1, q1Raw, b2, q2Raw) {
+  const q1 = Math.max(0, Math.min(PHRED_LUT_MAX, q1Raw));
+  const q2 = Math.max(0, Math.min(PHRED_LUT_MAX, q2Raw));
+  if (b1 === 'N' && b2 === 'N') return { base: 'N', q: Math.min(q1, q2) };
+  if (b1 === 'N') return { base: b2, q: q2 };
+  if (b2 === 'N') return { base: b1, q: q1 };
+  if (b1 === b2) return { base: b1, q: AGREE_Q_LUT[q1 * PHRED_LUT_STRIDE + q2] };
+  if (q1 === q2) return { base: 'N', q: 2 };
+  if (q1 > q2) return { base: b1, q: DISAGREE_Q_LUT[q1 * PHRED_LUT_STRIDE + q2] };
+  return { base: b2, q: DISAGREE_Q_LUT[q2 * PHRED_LUT_STRIDE + q1] };
+}
+
 // Paired-end overlap & Bayesian Phred consensus with full dovetail trimming
 export function joinPairedReads(r1, r2) {
   const r2Seq = reverseComplement(normalizeSeq(r2.sequence));
-  const r2Qual = String(r2.quality || '').trim().slice(0, r2Seq.length).split('').reverse().join('');
+  const r2QualRaw = String(r2.quality || '').trim();
   const r1Seq = normalizeSeq(r1.sequence);
-  const r1Qual = String(r1.quality || '').trim().slice(0, r1Seq.length);
-  if (!r1Seq || !r2Seq || r1Qual.length < r1Seq.length || r2Qual.length < r2Seq.length) return null;
+  const r1Qual = String(r1.quality || '').trim();
+  if (!r1Seq || !r2Seq || r1Qual.length !== r1Seq.length || r2QualRaw.length !== r2Seq.length) return null;
+  const r2Qual = r2QualRaw.split('').reverse().join('');
   return mergeOverlappingReads(r1Seq, r1Qual, r2Seq, r2Qual);
+}
+
+function mergeOverlappingWithIndelFallback(seq1, qual1, seq2, qual2) {
+  const L1 = seq1.length;
+  const L2 = seq2.length;
+  if (L1 < 24 || L2 < 24) return null;
+
+  const k = 8;
+  const index = new Map();
+  for (let i = 0; i <= L1 - k; i += 1) {
+    const kmer = seq1.slice(i, i + k);
+    if (kmer.includes('N')) continue;
+    const list = index.get(kmer);
+    if (!list) index.set(kmer, [i]);
+    else if (list.length < 4) list.push(i);
+  }
+  if (!index.size) return null;
+
+  const bucketVotes = new Map();
+  const exactOffsets = [];
+  for (let j = 0; j <= L2 - k; j += 2) {
+    const kmer = seq2.slice(j, j + k);
+    const hits = index.get(kmer);
+    if (!hits) continue;
+    for (const i of hits) {
+      const d = i - j;
+      const bucket = Math.round(d / 4) * 4;
+      bucketVotes.set(bucket, (bucketVotes.get(bucket) || 0) + 1);
+      exactOffsets.push(d);
+    }
+  }
+  let bestBucket = null;
+  let bestVotes = 0;
+  for (const [bucket, votes] of bucketVotes.entries()) {
+    if (votes > bestVotes) {
+      bestVotes = votes;
+      bestBucket = bucket;
+    }
+  }
+  if (bestBucket === null || bestVotes < 3) return null;
+
+  const nearOffsets = exactOffsets.filter((d) => Math.abs(d - bestBucket) <= 4).sort((a, b) => a - b);
+  if (nearOffsets.length < 3) return null;
+  const d0 = nearOffsets[Math.floor(nearOffsets.length / 2)];
+
+  const ovStart1 = Math.max(0, d0);
+  const ovStart2 = Math.max(0, -d0);
+  const ovEnd1 = Math.min(L1, d0 + L2);
+  const ovEnd2 = Math.min(L2, L1 - d0);
+  if (Math.min(ovEnd1 - ovStart1, ovEnd2 - ovStart2) < 20) return null;
+
+  const B = 3;
+  const winStart1 = Math.max(0, ovStart1 - (ovStart1 > 0 ? B : 0));
+  const winEnd1 = Math.min(L1, ovEnd1 + B);
+  const winStart2 = Math.max(0, ovStart2 - (ovStart2 > 0 ? B : 0));
+  const winEnd2 = Math.min(L2, ovEnd2 + B);
+  const s1 = seq1.slice(winStart1, winEnd1);
+  const s2 = seq2.slice(winStart2, winEnd2);
+  const n = s1.length;
+  const m = s2.length;
+  if (n < 20 || m < 20) return null;
+
+  const bandShift = (ovStart2 - winStart2) - (ovStart1 - winStart1);
+  const bandWidth = 2 * B + 1;
+  const NEG = -1e9;
+  const dp = new Int32Array((n + 1) * bandWidth).fill(NEG);
+  const bt = new Uint8Array((n + 1) * bandWidth);
+
+  const cellIdx = (i, j) => {
+    const kCol = j - (i + bandShift) + B;
+    return kCol >= 0 && kCol < bandWidth ? i * bandWidth + kCol : -1;
+  };
+
+  if (ovStart1 > 0) {
+    for (let i = 0; i <= Math.min(n, 2 * B); i += 1) {
+      const idx = cellIdx(i, 0);
+      if (idx !== -1) dp[idx] = 0;
+    }
+  } else {
+    for (let j = 0; j <= Math.min(m, 2 * B); j += 1) {
+      const idx = cellIdx(0, j);
+      if (idx !== -1) dp[idx] = 0;
+    }
+  }
+
+  for (let i = 0; i <= n; i += 1) {
+    const jMin = Math.max(0, i + bandShift - B);
+    const jMax = Math.min(m, i + bandShift + B);
+    for (let j = jMin; j <= jMax; j += 1) {
+      const idx = cellIdx(i, j);
+      if (idx === -1) continue;
+      let bestVal = dp[idx];
+      let bestDir = 0;
+
+      if (i > 0 && j > 0) {
+        const prev = cellIdx(i - 1, j - 1);
+        if (prev !== -1 && dp[prev] > NEG / 2) {
+          const a = s1[i - 1];
+          const b = s2[j - 1];
+          const sub = (a === 'N' || b === 'N') ? 0 : (a === b ? 2 : -4);
+          const v = dp[prev] + sub;
+          if (v > bestVal) {
+            bestVal = v;
+            bestDir = 1;
+          }
+        }
+      }
+      if (i > 0) {
+        const up = cellIdx(i - 1, j);
+        if (up !== -1 && dp[up] > NEG / 2) {
+          const v = dp[up] - 6;
+          if (v > bestVal) {
+            bestVal = v;
+            bestDir = 2;
+          }
+        }
+      }
+      if (j > 0) {
+        const left = cellIdx(i, j - 1);
+        if (left !== -1 && dp[left] > NEG / 2) {
+          const v = dp[left] - 6;
+          if (v > bestVal) {
+            bestVal = v;
+            bestDir = 3;
+          }
+        }
+      }
+      dp[idx] = bestVal;
+      bt[idx] = bestDir;
+    }
+  }
+
+  let bestEndScore = NEG;
+  let endI = -1;
+  let endJ = -1;
+  if (winEnd1 === L1) {
+    for (let j = Math.max(0, n + bandShift - B); j <= Math.min(m, n + bandShift + B); j += 1) {
+      const idx = cellIdx(n, j);
+      if (idx !== -1 && dp[idx] > bestEndScore) {
+        bestEndScore = dp[idx];
+        endI = n;
+        endJ = j;
+      }
+    }
+  }
+  if (winEnd2 === L2) {
+    for (let i = Math.max(0, m - bandShift - B); i <= Math.min(n, m - bandShift + B); i += 1) {
+      const idx = cellIdx(i, m);
+      if (idx !== -1 && dp[idx] > bestEndScore) {
+        bestEndScore = dp[idx];
+        endI = i;
+        endJ = m;
+      }
+    }
+  }
+  if (endI < 0 || bestEndScore <= 0) return null;
+
+  const ops = [];
+  let ci = endI;
+  let cj = endJ;
+  while (ci > 0 || cj > 0) {
+    const idx = cellIdx(ci, cj);
+    if (idx === -1) break;
+    const dir = bt[idx];
+    if (dir === 0) break;
+    ops.push({ dir, i: ci - 1, j: cj - 1 });
+    if (dir === 1) { ci -= 1; cj -= 1; }
+    else if (dir === 2) { ci -= 1; }
+    else { cj -= 1; }
+  }
+  ops.reverse();
+
+  let matches = 0;
+  let mismatches = 0;
+  let gapCols = 0;
+  let firstGapIdx = -1;
+  let lastGapIdx = -1;
+  for (let kOp = 0; kOp < ops.length; kOp += 1) {
+    const op = ops[kOp];
+    if (op.dir === 1) {
+      const a = s1[op.i];
+      const b = s2[op.j];
+      if (a !== 'N' && b !== 'N') {
+        if (a === b) matches += 1;
+        else mismatches += 1;
+      }
+    } else {
+      gapCols += 1;
+      if (firstGapIdx === -1) firstGapIdx = kOp;
+      lastGapIdx = kOp;
+    }
+  }
+  const denom = matches + mismatches + gapCols;
+  if (gapCols < 1 || gapCols > 4 || denom < 20 || matches / denom < 0.88) return null;
+  if (firstGapIdx < 6 || (ops.length - 1 - lastGapIdx) < 6) return null;
+
+  const absStart1 = winStart1 + ci;
+  const absEnd2 = winStart2 + endJ;
+  let sequence = absStart1 > 0 ? seq1.slice(0, absStart1) : '';
+  let quality = absStart1 > 0 ? qual1.slice(0, absStart1) : '';
+
+  for (const op of ops) {
+    const g1 = winStart1 + op.i;
+    const g2 = winStart2 + op.j;
+    if (op.dir === 1) {
+      const call = consensusBaseCall(seq1[g1], qScore(qual1[g1]), seq2[g2], qScore(qual2[g2]));
+      sequence += call.base;
+      quality += qChar(call.q);
+    } else if (op.dir === 2) {
+      const q1 = qScore(qual1[g1]);
+      const q2Flank = Math.min(
+        g2 >= 0 && g2 < L2 ? qScore(qual2[g2]) : 20,
+        g2 + 1 < L2 ? qScore(qual2[g2 + 1]) : 20
+      );
+      if (q1 > q2Flank + 5) {
+        sequence += seq1[g1];
+        quality += qChar(Math.max(2, q1 - q2Flank));
+      }
+    } else {
+      const q2 = qScore(qual2[g2]);
+      const q1Flank = Math.min(
+        g1 >= 0 && g1 < L1 ? qScore(qual1[g1]) : 20,
+        g1 + 1 < L1 ? qScore(qual1[g1 + 1]) : 20
+      );
+      if (q2 > q1Flank + 5) {
+        sequence += seq2[g2];
+        quality += qChar(Math.max(2, q2 - q1Flank));
+      }
+    }
+  }
+
+  if (absEnd2 < L2) {
+    sequence += seq2.slice(absEnd2);
+    quality += qual2.slice(absEnd2);
+  }
+  return sequence ? { sequence, quality } : null;
 }
 
 export function mergeOverlappingReads(seq1, qual1, seq2, qual2) {
@@ -1550,18 +2354,21 @@ export function mergeOverlappingReads(seq1, qual1, seq2, qual2) {
     }
     if (compared < minCompared) continue;
     const identity = matches / compared;
-    if (identity < 0.90) continue;
-    const score = matches * 2 - mismatches * 6 + overlap * 0.05;
+    const minReqIdentity = compared >= 40 ? 0.84 : (compared >= 20 ? 0.87 : 0.90);
+    if (identity < minReqIdentity) continue;
+    const score = matches * 2 - mismatches * 6 + compared * 0.05;
     if (!best || score > best.score) best = { offset, score, identity, overlap, mismatches };
   }
-  if (!best) return null;
+  if (!best) {
+    return mergeOverlappingWithIndelFallback(seq1, qual1, seq2, qual2);
+  }
   return buildConsensus(seq1, qual1, seq2, qual2, best.offset);
 }
 
 export function buildConsensus(seq1, qual1, seq2, qual2, offset) {
-  // For dovetail (offset < 0), 3' read-through beyond the R2 5' start is trimmed while preserving full R2 extension.
+  // Trim 5' R2 overhang (start = 0) and 3' R1 read-through past R2 5' primer boundary
   const start = 0;
-  const end = offset < 0
+  const end = (offset < 0 || offset + seq2.length < seq1.length)
     ? Math.max(0, offset + seq2.length)
     : Math.max(seq1.length, offset + seq2.length);
   let sequence = '';
@@ -1572,29 +2379,9 @@ export function buildConsensus(seq1, qual1, seq2, qual2, offset) {
     const has1 = i1 >= 0 && i1 < seq1.length;
     const has2 = i2 >= 0 && i2 < seq2.length;
     if (has1 && has2) {
-      const b1 = seq1[i1];
-      const b2 = seq2[i2];
-      const q1 = qScore(qual1[i1]);
-      const q2 = qScore(qual2[i2]);
-      if (b1 === 'N' && b2 === 'N') {
-        sequence += 'N';
-        quality += qChar(Math.min(q1, q2));
-      } else if (b1 === b2) {
-        sequence += b1;
-        quality += qChar(Math.min(41, q1 + q2));
-      } else if (b1 === 'N') {
-        sequence += b2;
-        quality += qChar(q2);
-      } else if (b2 === 'N') {
-        sequence += b1;
-        quality += qChar(q1);
-      } else if (q1 >= q2) {
-        sequence += b1;
-        quality += qChar(Math.max(2, q1 - q2));
-      } else {
-        sequence += b2;
-        quality += qChar(Math.max(2, q2 - q1));
-      }
+      const call = consensusBaseCall(seq1[i1], qScore(qual1[i1]), seq2[i2], qScore(qual2[i2]));
+      sequence += call.base;
+      quality += qChar(call.q);
     } else if (has1) {
       sequence += seq1[i1];
       quality += qual1[i1] || '!';
@@ -1617,7 +2404,7 @@ function isValidFastqPairMember(rec) {
   const seq = normalizeSeq(rec.sequence);
   const rawLen = String(rec.sequence || '').trim().length;
   const qualLen = String(rec.quality || '').trim().length;
-  return !!seq && seq.length === rawLen && qualLen >= seq.length;
+  return !!seq && seq.length === rawLen && qualLen === seq.length;
 }
 
 const MAX_MATE_BUFFER = 250000;
@@ -1654,39 +2441,199 @@ function shiftMateBuffer(buffer, id) {
   return rec;
 }
 
-export async function parsePairedFastqIterables(r1Iterators, r2Iterators, settings, onRecordTick, options = {}) {
-  const yieldFn = options.yieldFn || null;
-  const isCancelled = options.isCancelled || null;
-  const parsed = emptyParsedGroup();
+function shouldStripBarePairSuffix(r1Samples, r2Samples) {
+  if (!r1Samples.length || !r2Samples.length) return false;
+  const std1 = new Set(r1Samples.map((r) => normalizeReadId(r.header, false)));
+  let stdOverlap = 0;
+  for (const r of r2Samples) {
+    if (std1.has(normalizeReadId(r.header, false))) stdOverlap += 1;
+  }
+  if (stdOverlap > 0) return false;
+  const bare1 = new Map();
+  for (const r of r1Samples) {
+    const std = normalizeReadId(r.header, false);
+    const bare = normalizeReadId(r.header, true);
+    if (bare !== std) bare1.set(bare, std);
+  }
+  if (!bare1.size) return false;
+  let bareOverlap = 0;
+  for (const r of r2Samples) {
+    const std = normalizeReadId(r.header, false);
+    const bare = normalizeReadId(r.header, true);
+    if (bare !== std && bare1.has(bare) && bare1.get(bare) !== std) {
+      bareOverlap += 1;
+    }
+  }
+  return bareOverlap > 0;
+}
+
+function createPairAssembler(parsed, settings) {
   const limit = normalizeReadLimit(settings.readLimit);
-  const r1Stream = chainedRecordIterator(r1Iterators)[Symbol.asyncIterator]();
-  const r2Stream = chainedRecordIterator(r2Iterators)[Symbol.asyncIterator]();
   const r1Buffer = createMateBuffer();
   const r2Buffer = createMateBuffer();
   const warnedRef = { overflowed: false };
-
+  const warmupR1 = [];
+  const warmupR2 = [];
+  let warmupResolved = false;
+  let stripBareSuffix = false;
+  let r1PhredOffset = 33;
+  let r2PhredOffset = 33;
   let r1Seen = 0;
   let r2Seen = 0;
   let pairAttempts = 0;
-  let stepCount = 0;
-  let r1Done = false;
-  let r2Done = false;
+
+  const normalizeRecordForPairing = (rec, offset) => ({
+    ...rec,
+    id: normalizeReadId(rec.header, stripBareSuffix),
+    quality: normalizeQualToPhred33(rec.quality, offset)
+  });
 
   const tryJoinPair = (r1, r2) => {
     pairAttempts += 1;
+    if (settings.dropN && (normalizeSeq(r1.sequence).includes('N') || normalizeSeq(r2.sequence).includes('N'))) {
+      parsed.droppedN += 1;
+      return;
+    }
     const joined = joinPairedReads(r1, r2);
     if (!joined) {
       parsed.pairStats.unjoinedPairs += 1;
       return;
     }
     parsed.pairStats.joinedPairs += 1;
-    addReadToParsed(parsed, joined.sequence, joined.quality, settings);
+    addReadToParsed(parsed, joined.sequence, joined.quality, settings, { phredOffset: 33, skipRawDropN: true });
   };
+
+  const dispatchStep = (raw1, raw2) => {
+    const r1 = raw1 ? normalizeRecordForPairing(raw1, r1PhredOffset) : null;
+    const r2 = raw2 ? normalizeRecordForPairing(raw2, r2PhredOffset) : null;
+
+    if (r1 && r2 && r1.id === r2.id && !r1Buffer.count && !r2Buffer.count) {
+      tryJoinPair(r1, r2);
+      return;
+    }
+    if (r1) {
+      const mate2 = shiftMateBuffer(r2Buffer, r1.id);
+      if (mate2) {
+        tryJoinPair(r1, mate2);
+      } else {
+        pushMateBuffer(r1Buffer, r1.id, r1, parsed, warnedRef);
+      }
+    }
+    if (r2) {
+      if (hasFiniteReadLimit(limit) && pairAttempts >= limit) {
+        parsed.readLimitReached = true;
+        return;
+      }
+      const mate1 = shiftMateBuffer(r1Buffer, r2.id);
+      if (mate1) {
+        tryJoinPair(mate1, r2);
+      } else {
+        pushMateBuffer(r2Buffer, r2.id, r2, parsed, warnedRef);
+      }
+    }
+  };
+
+  const flushWarmup = () => {
+    if (warmupResolved) return;
+    warmupResolved = true;
+    const valid1 = warmupR1.filter(Boolean);
+    const valid2 = warmupR2.filter(Boolean);
+    r1PhredOffset = detectPhredOffset(valid1.map((r) => r.quality));
+    r2PhredOffset = detectPhredOffset(valid2.map((r) => r.quality));
+    if (r1PhredOffset === 64 || r2PhredOffset === 64) {
+      parsed.phredOffset = 64;
+      parsed.warnings.push('Detected Phred+64 quality encoding in paired FASTQ; normalized scores to Phred+33');
+    }
+    stripBareSuffix = shouldStripBarePairSuffix(valid1.slice(0, 20), valid2.slice(0, 20));
+    const nSteps = Math.max(warmupR1.length, warmupR2.length);
+    for (let i = 0; i < nSteps; i += 1) {
+      if (hasFiniteReadLimit(limit) && pairAttempts >= limit) {
+        parsed.readLimitReached = true;
+        break;
+      }
+      dispatchStep(i < warmupR1.length ? warmupR1[i] : null, i < warmupR2.length ? warmupR2[i] : null);
+    }
+    warmupR1.length = 0;
+    warmupR2.length = 0;
+  };
+
+  return {
+    limitReached() {
+      return hasFiniteReadLimit(limit) && pairAttempts >= limit;
+    },
+    pairAttempts() {
+      return pairAttempts;
+    },
+    step(raw1, raw2) {
+      let v1 = null;
+      let v2 = null;
+      if (raw1) {
+        r1Seen += 1;
+        if (isValidFastqPairMember(raw1)) v1 = raw1;
+        else parsed.malformedRecords += 1;
+      }
+      if (raw2) {
+        r2Seen += 1;
+        if (isValidFastqPairMember(raw2)) v2 = raw2;
+        else parsed.malformedRecords += 1;
+      }
+      if (!warmupResolved) {
+        warmupR1.push(v1);
+        warmupR2.push(v2);
+        if (warmupR1.length >= 25 || warmupR2.length >= 25) {
+          flushWarmup();
+        }
+        return;
+      }
+      dispatchStep(v1, v2);
+    },
+    finish() {
+      flushWarmup();
+      parsed.pairStats.pairedReads = pairAttempts;
+      if (!parsed.readLimitReached) {
+        parsed.pairStats.unpairedReads += r1Buffer.count + r2Buffer.count;
+      }
+      parsed.estimatedRecords = Math.max(r1Seen, r2Seen);
+      parsed.totalRecords =
+        parsed.keptRecords +
+        parsed.droppedShort +
+        parsed.droppedQuality +
+        parsed.droppedN +
+        parsed.malformedRecords +
+        parsed.pairStats.unjoinedPairs +
+        parsed.pairStats.unpairedReads;
+
+      if (parsed.pairStats.unjoinedPairs) {
+        const pct = pairAttempts ? (parsed.pairStats.unjoinedPairs / pairAttempts) * 100 : 0;
+        parsed.warnings.push(`${parsed.pairStats.unjoinedPairs} paired-end read(s) (${pct.toFixed(1)}%) did not meet overlap criteria`);
+        if (pairAttempts >= 20 && pct > 5) {
+          parsed.warnings.push(`High unjoined read-pair rate (${pct.toFixed(1)}% > 5%): check amplicon length vs read length or R1/R2 orientation`);
+        }
+      }
+      if (parsed.pairStats.unpairedReads) {
+        parsed.warnings.push(`${parsed.pairStats.unpairedReads} read(s) had no mate`);
+      }
+      return finalizeParsed(parsed);
+    }
+  };
+}
+
+export async function parsePairedFastqIterables(r1Iterators, r2Iterators, settings, onRecordTick, options = {}) {
+  const yieldFn = options.yieldFn || null;
+  const isCancelled = options.isCancelled || null;
+  const parsed = emptyParsedGroup();
+  const assembler = createPairAssembler(parsed, settings);
+  const r1Stream = chainedRecordIterator(r1Iterators)[Symbol.asyncIterator]();
+  const r2Stream = chainedRecordIterator(r2Iterators)[Symbol.asyncIterator]();
+
+  let stepCount = 0;
+  let r1Done = false;
+  let r2Done = false;
 
   try {
     while (!(r1Done && r2Done)) {
       if (isCancelled && isCancelled()) throw new Error('Analysis was canceled.');
-      if (hasFiniteReadLimit(limit) && pairAttempts >= limit) {
+      if (assembler.limitReached()) {
         parsed.readLimitReached = true;
         break;
       }
@@ -1700,49 +2647,11 @@ export async function parsePairedFastqIterables(r1Iterators, r2Iterators, settin
       if (step2.done) r2Done = true;
       if (step1.done && step2.done) break;
 
-      let r1 = null;
-      let r2 = null;
-
-      if (!step1.done) {
-        r1Seen += 1;
-        if (isValidFastqPairMember(step1.value)) r1 = step1.value;
-        else parsed.malformedRecords += 1;
-      }
-
-      if (!step2.done) {
-        r2Seen += 1;
-        if (isValidFastqPairMember(step2.value)) r2 = step2.value;
-        else parsed.malformedRecords += 1;
-      }
-
-      // Fast lockstep path when R1 and R2 arrive in matching order and buffers are empty
-      if (r1 && r2 && r1.id === r2.id && !r1Buffer.count && !r2Buffer.count) {
-        tryJoinPair(r1, r2);
-      } else {
-        if (r1) {
-          const mate2 = shiftMateBuffer(r2Buffer, r1.id);
-          if (mate2) {
-            tryJoinPair(r1, mate2);
-          } else {
-            pushMateBuffer(r1Buffer, r1.id, r1, parsed, warnedRef);
-          }
-        }
-        if (r2) {
-          if (hasFiniteReadLimit(limit) && pairAttempts >= limit) {
-            parsed.readLimitReached = true;
-            break;
-          }
-          const mate1 = shiftMateBuffer(r1Buffer, r2.id);
-          if (mate1) {
-            tryJoinPair(mate1, r2);
-          } else {
-            pushMateBuffer(r2Buffer, r2.id, r2, parsed, warnedRef);
-          }
-        }
-      }
+      assembler.step(step1.done ? null : step1.value, step2.done ? null : step2.value);
 
       stepCount += 1;
-      if (onRecordTick && pairAttempts && pairAttempts % 10000 === 0) onRecordTick(pairAttempts);
+      const attempts = assembler.pairAttempts();
+      if (onRecordTick && attempts && attempts % 10000 === 0) onRecordTick(attempts);
       if (yieldFn && stepCount % 5000 === 0) await yieldFn();
     }
   } finally {
@@ -1750,32 +2659,12 @@ export async function parsePairedFastqIterables(r1Iterators, r2Iterators, settin
     await r2Stream.return?.().catch(() => {});
   }
 
-  parsed.pairStats.pairedReads = pairAttempts;
-  if (!parsed.readLimitReached) {
-    parsed.pairStats.unpairedReads += r1Buffer.count + r2Buffer.count;
-  }
-  parsed.estimatedRecords = Math.max(r1Seen, r2Seen);
-  parsed.totalRecords =
-    parsed.keptRecords +
-    parsed.droppedShort +
-    parsed.droppedQuality +
-    parsed.droppedN +
-    parsed.malformedRecords +
-    parsed.pairStats.unjoinedPairs +
-    parsed.pairStats.unpairedReads;
-
-  if (parsed.pairStats.unjoinedPairs) {
-    parsed.warnings.push(`${parsed.pairStats.unjoinedPairs} paired-end read(s) did not meet overlap criteria`);
-  }
-  if (parsed.pairStats.unpairedReads) {
-    parsed.warnings.push(`${parsed.pairStats.unpairedReads} read(s) had no mate`);
-  }
-  return finalizeParsed(parsed);
+  return assembler.finish();
 }
 
 export function parsePairedFastqTexts(r1Texts, r2Texts, settings) {
   const parsed = emptyParsedGroup();
-  const limit = normalizeReadLimit(settings.readLimit);
+  const assembler = createPairAssembler(parsed, settings);
   const r1All = [];
   const r2All = [];
   for (const text of r1Texts) {
@@ -1784,91 +2673,15 @@ export function parsePairedFastqTexts(r1Texts, r2Texts, settings) {
   for (const text of r2Texts) {
     for (const rec of iterateFastqRecordsSync(text)) r2All.push(rec);
   }
-  const r1Buffer = createMateBuffer();
-  const r2Buffer = createMateBuffer();
-  const warnedRef = { overflowed: false };
-  let r1Seen = 0;
-  let r2Seen = 0;
-  let pairAttempts = 0;
   const maxLen = Math.max(r1All.length, r2All.length);
-
-  const tryJoinPair = (r1, r2) => {
-    pairAttempts += 1;
-    const joined = joinPairedReads(r1, r2);
-    if (!joined) {
-      parsed.pairStats.unjoinedPairs += 1;
-      return;
-    }
-    parsed.pairStats.joinedPairs += 1;
-    addReadToParsed(parsed, joined.sequence, joined.quality, settings);
-  };
-
   for (let i = 0; i < maxLen; i += 1) {
-    if (hasFiniteReadLimit(limit) && pairAttempts >= limit) {
+    if (assembler.limitReached()) {
       parsed.readLimitReached = true;
       break;
     }
-    const raw1 = i < r1All.length ? r1All[i] : null;
-    const raw2 = i < r2All.length ? r2All[i] : null;
-    let r1 = null;
-    let r2 = null;
-    if (raw1) {
-      r1Seen += 1;
-      if (isValidFastqPairMember(raw1)) r1 = raw1;
-      else parsed.malformedRecords += 1;
-    }
-    if (raw2) {
-      r2Seen += 1;
-      if (isValidFastqPairMember(raw2)) r2 = raw2;
-      else parsed.malformedRecords += 1;
-    }
-    if (r1 && r2 && r1.id === r2.id && !r1Buffer.count && !r2Buffer.count) {
-      tryJoinPair(r1, r2);
-    } else {
-      if (r1) {
-        const mate2 = shiftMateBuffer(r2Buffer, r1.id);
-        if (mate2) {
-          tryJoinPair(r1, mate2);
-        } else {
-          pushMateBuffer(r1Buffer, r1.id, r1, parsed, warnedRef);
-        }
-      }
-      if (r2) {
-        if (hasFiniteReadLimit(limit) && pairAttempts >= limit) {
-          parsed.readLimitReached = true;
-          break;
-        }
-        const mate1 = shiftMateBuffer(r1Buffer, r2.id);
-        if (mate1) {
-          tryJoinPair(mate1, r2);
-        } else {
-          pushMateBuffer(r2Buffer, r2.id, r2, parsed, warnedRef);
-        }
-      }
-    }
+    assembler.step(i < r1All.length ? r1All[i] : null, i < r2All.length ? r2All[i] : null);
   }
-
-  parsed.pairStats.pairedReads = pairAttempts;
-  if (!parsed.readLimitReached) {
-    parsed.pairStats.unpairedReads += r1Buffer.count + r2Buffer.count;
-  }
-  parsed.estimatedRecords = Math.max(r1Seen, r2Seen);
-  parsed.totalRecords =
-    parsed.keptRecords +
-    parsed.droppedShort +
-    parsed.droppedQuality +
-    parsed.droppedN +
-    parsed.malformedRecords +
-    parsed.pairStats.unjoinedPairs +
-    parsed.pairStats.unpairedReads;
-
-  if (parsed.pairStats.unjoinedPairs) {
-    parsed.warnings.push(`${parsed.pairStats.unjoinedPairs} paired-end read(s) did not meet overlap criteria`);
-  }
-  if (parsed.pairStats.unpairedReads) {
-    parsed.warnings.push(`${parsed.pairStats.unpairedReads} read(s) had no mate`);
-  }
-  return finalizeParsed(parsed);
+  return assembler.finish();
 }
 
 export async function parsePairedFastqStreams(r1Streams, r2Streams, settings, onRecordTick, options = {}) {
@@ -1877,16 +2690,22 @@ export async function parsePairedFastqStreams(r1Streams, r2Streams, settings, on
   return parsePairedFastqIterables(r1Iterators, r2Iterators, settings, onRecordTick, options);
 }
 
+function numericBaseSort(a, b) {
+  return baseNameOf(a).localeCompare(baseNameOf(b), undefined, { numeric: true, sensitivity: 'base' });
+}
+
 export async function parseFileGroupWithStreamOpener(group, allFileNames, settings, openStream, onRecordTick, options = {}) {
   const parsedGroup = emptyParsedGroup();
   const limit = normalizeReadLimit(settings.readLimit);
-  const nextSettings = () => {
+  const nextSettings = (capOverride = null) => {
     if (!hasFiniteReadLimit(limit)) return settings;
     const remaining = limit - parsedGroup.totalRecords;
-    return remaining > 0 ? { ...settings, readLimit: remaining } : null;
+    if (remaining <= 0) return null;
+    const cap = capOverride && capOverride > 0 ? Math.min(remaining, capOverride) : remaining;
+    return { ...settings, readLimit: cap };
   };
-  const joinedFiles = group.files.filter((file) => inputKind(baseNameOf(file)) === 'joined');
-  const rawFiles = group.files.filter((file) => inputKind(baseNameOf(file)) === 'raw');
+  const joinedFiles = group.files.filter((file) => inputKind(baseNameOf(file)) === 'joined').sort(numericBaseSort);
+  const rawFiles = group.files.filter((file) => inputKind(baseNameOf(file)) === 'raw').sort(numericBaseSort);
 
   if (joinedFiles.length) {
     for (const file of joinedFiles) {
@@ -1904,31 +2723,81 @@ export async function parseFileGroupWithStreamOpener(group, allFileNames, settin
   }
 
   const pairOpt = { autoPair: settings.autoPair !== false };
-  const r1Files = rawFiles.filter((file) => inferReadRole(baseNameOf(file), allFileNames, pairOpt) === 'R1');
-  const r2Files = rawFiles.filter((file) => inferReadRole(baseNameOf(file), allFileNames, pairOpt) === 'R2');
-  const singleFiles = rawFiles.filter((file) => inferReadRole(baseNameOf(file), allFileNames, pairOpt) === 'single');
+  const r1Files = rawFiles.filter((file) => inferReadRole(baseNameOf(file), allFileNames, pairOpt) === 'R1').sort(numericBaseSort);
+  const r2Files = rawFiles.filter((file) => inferReadRole(baseNameOf(file), allFileNames, pairOpt) === 'R2').sort(numericBaseSort);
+  const singleFiles = rawFiles.filter((file) => inferReadRole(baseNameOf(file), allFileNames, pairOpt) === 'single').sort(numericBaseSort);
 
   if (r1Files.length && r2Files.length) {
-    const r1Sorted = r1Files.slice().sort((a, b) => baseNameOf(a).localeCompare(baseNameOf(b)));
-    const r2Sorted = r2Files.slice().sort((a, b) => baseNameOf(a).localeCompare(baseNameOf(b)));
-    const r1Streams = await Promise.all(r1Sorted.map((file) => openStream(file)));
-    const r2Streams = await Promise.all(r2Sorted.map((file) => openStream(file)));
-    const paired = await parsePairedFastqStreams(r1Streams, r2Streams, settings, onRecordTick, options);
-
-    if (!paired.pairStats.joinedPairs && paired.pairStats.pairedReads) {
-      parsedGroup.warnings.push('no paired-end overlaps found; analyzed R1/R2 independently');
-      for (const file of [...r1Sorted, ...r2Sorted]) {
-        const subSettings = nextSettings();
-        if (!subSettings) {
-          parsedGroup.readLimitReached = true;
-          break;
-        }
-        mergeParsed(parsedGroup, await parseFastqStream(await openStream(file), subSettings, onRecordTick, options));
-      }
-    } else {
-      mergeParsed(parsedGroup, paired);
+    const r2ByKey = new Map();
+    for (const file of r2Files) {
+      const key = pairMateKey(baseNameOf(file), allFileNames, pairOpt);
+      const bucket = r2ByKey.get(key) || [];
+      bucket.push(file);
+      r2ByKey.set(key, bucket);
     }
-    for (const file of singleFiles) {
+
+    const matchedPairs = [];
+    const orphanMates = [];
+    for (const r1File of r1Files) {
+      const key = pairMateKey(baseNameOf(r1File), allFileNames, pairOpt);
+      const bucket = r2ByKey.get(key);
+      if (bucket && bucket.length) {
+        matchedPairs.push([r1File, bucket.shift()]);
+      } else {
+        orphanMates.push(r1File);
+      }
+    }
+    for (const bucket of r2ByKey.values()) {
+      for (const rem of bucket) orphanMates.push(rem);
+    }
+
+    if (!matchedPairs.length && r1Files.length && r2Files.length) {
+      const shared = Math.min(r1Files.length, r2Files.length);
+      orphanMates.length = 0;
+      for (let i = 0; i < shared; i += 1) matchedPairs.push([r1Files[i], r2Files[i]]);
+      for (let i = shared; i < r1Files.length; i += 1) orphanMates.push(r1Files[i]);
+      for (let i = shared; i < r2Files.length; i += 1) orphanMates.push(r2Files[i]);
+    }
+
+    if (orphanMates.length) {
+      parsedGroup.warnings.push(`${orphanMates.length} unmatched R1/R2 lane file(s) analyzed independently (${orphanMates.map((f) => baseNameOf(f)).join(', ')})`);
+    }
+
+    for (const [r1File, r2File] of matchedPairs) {
+      const subSettings = nextSettings();
+      if (!subSettings) {
+        parsedGroup.readLimitReached = true;
+        break;
+      }
+      const [s1, s2] = await Promise.all([openStream(r1File), openStream(r2File)]);
+      const paired = await parsePairedFastqStreams([s1], [s2], subSettings, onRecordTick, options);
+
+      const noOverlapFallback = !paired.pairStats.joinedPairs && paired.pairStats.pairedReads > 0;
+      const idMismatchFallback = !paired.pairStats.joinedPairs && !paired.pairStats.pairedReads && paired.pairStats.unpairedReads > 0;
+
+      if (noOverlapFallback || idMismatchFallback) {
+        parsedGroup.warnings.push(
+          idMismatchFallback
+            ? `R1 and R2 read IDs did not match (${baseNameOf(r1File)} / ${baseNameOf(r2File)}); analyzed R1/R2 independently`
+            : `no paired-end overlaps found (${baseNameOf(r1File)} / ${baseNameOf(r2File)}); analyzed R1/R2 independently`
+        );
+        const fallbackFiles = [r1File, r2File];
+        const totalRemaining = hasFiniteReadLimit(limit) ? Math.max(0, limit - parsedGroup.totalRecords) : null;
+        const perFileCap = totalRemaining ? Math.max(1, Math.ceil(totalRemaining / fallbackFiles.length)) : null;
+        for (const file of fallbackFiles) {
+          const fbSettings = nextSettings(perFileCap);
+          if (!fbSettings) {
+            parsedGroup.readLimitReached = true;
+            break;
+          }
+          mergeParsed(parsedGroup, await parseFastqStream(await openStream(file), fbSettings, onRecordTick, options));
+        }
+      } else {
+        mergeParsed(parsedGroup, paired);
+      }
+    }
+
+    for (const file of [...orphanMates, ...singleFiles]) {
       const subSettings = nextSettings();
       if (!subSettings) {
         parsedGroup.readLimitReached = true;
@@ -1975,9 +2844,14 @@ export function releaseDpBuffers() {
   traceBuf = new Uint8Array(0);
 }
 
+const MAX_DP_CELLS = 128000000;
+
 function ensureDpBuffers(n, m) {
   const rowWidth = m + 1;
   const totalCells = (n + 1) * rowWidth;
+  if (totalCells > MAX_DP_CELLS) {
+    throw new Error(`Alignment DP matrix (${n} x ${m} = ${totalCells} cells) exceeds safety limit (${MAX_DP_CELLS}).`);
+  }
   if (rowWidth > prevM.length) {
     const newWidth = Math.max(rowWidth, 512);
     prevM = new Int32Array(newWidth);
@@ -2009,10 +2883,10 @@ export function buildRefIndex(reference, k = ALIGNMENT_PARAMS.kmerSize) {
   return { reference, k: effectiveK, kmers };
 }
 
-function countKmerHits(seq, refIndex) {
+function countKmerHits(seq, refIndex, stepOverride = null) {
   if (!refIndex || seq.length < refIndex.k) return 0;
   let hits = 0;
-  const step = seq.length > 200 ? 2 : 1;
+  const step = stepOverride || (seq.length > 200 ? 2 : 1);
   for (let i = 0; i <= seq.length - refIndex.k; i += step) {
     const mer = seq.slice(i, i + refIndex.k);
     if (refIndex.kmers.has(mer)) hits += 1;
@@ -2053,7 +2927,7 @@ function trimLongReadWithIndex(reference, sequence, refIndex) {
       }
       const spanStart = Math.max(0, minBucket - 60);
       const spanEnd = Math.min(sequence.length, maxBucket + reference.length + 60);
-      if (spanEnd - spanStart <= reference.length + 320 && spanEnd > spanStart) {
+      if (spanEnd - spanStart <= reference.length + 1200 && spanEnd > spanStart) {
         return sequence.slice(spanStart, spanEnd);
       }
       const start = Math.max(0, Math.min(sequence.length - minWindow, bestOffset - 60));
@@ -2092,31 +2966,59 @@ function computeAlignmentMetrics(alignedRef, alignedRead) {
     }
   }
   if (coveredStartCol === -1) {
-    return { matches: 0, mismatches: 0, indelCols: 0, alignedLength: 0, identity: 0, coveredCols: 0 };
+    return {
+      matches: 0,
+      mismatches: 0,
+      indelCols: 0,
+      indelEvents: 0,
+      deletedRefBases: 0,
+      nonNCoveredBases: 0,
+      alignedLength: 0,
+      rawAlignedLength: 0,
+      identity: 0,
+      rawIdentity: 0,
+      coveredCols: 0
+    };
   }
   let matches = 0;
   let mismatches = 0;
   let indelCols = 0;
+  let indelEvents = 0;
+  let deletedRefBases = 0;
+  let prevGapMode = 0; // 0: none, 1: deletion, 2: insertion
   for (let k = coveredStartCol; k <= coveredEndCol; k += 1) {
     const rb = alignedRef[k];
     const qb = alignedRead[k];
     if (rb === '-' || qb === '-') {
       indelCols += 1;
-    } else if (rb === 'N' || qb === 'N') {
-      // Neutral ambiguous base: excluded from mismatches and identity denominator
-    } else if (rb === qb) {
-      matches += 1;
+      const mode = qb === '-' ? 1 : 2;
+      if (mode === 1) deletedRefBases += 1;
+      if (mode !== prevGapMode) indelEvents += 1;
+      prevGapMode = mode;
     } else {
-      mismatches += 1;
+      prevGapMode = 0;
+      if (rb === 'N' || qb === 'N') {
+        // Neutral ambiguous base: excluded from mismatches and identity denominator
+      } else if (rb === qb) {
+        matches += 1;
+      } else {
+        mismatches += 1;
+      }
     }
   }
-  const alignedLength = matches + mismatches + indelCols;
+  const gapCompressedLength = matches + mismatches + indelEvents;
+  const rawAlignedLength = matches + mismatches + indelCols;
   return {
     matches,
     mismatches,
     indelCols,
-    alignedLength,
-    identity: alignedLength ? matches / alignedLength : 0,
+    indelEvents,
+    deletedRefBases,
+    nonNCoveredBases: matches + mismatches,
+    alignedLength: gapCompressedLength,
+    rawAlignedLength,
+    identity: gapCompressedLength ? matches / gapCompressedLength : 0,
+    rawIdentity: rawAlignedLength ? matches / rawAlignedLength : 0,
     coveredCols: coveredEndCol - coveredStartCol + 1
   };
 }
@@ -2155,6 +3057,7 @@ function safeDirectAlignment(reference, sequence, orientation) {
     orientation,
     refStartOffset: 0,
     identity,
+    rawIdentity: identity,
     refCoverage: 1
   };
 }
@@ -2179,7 +3082,7 @@ export function leftAlignStrings(rawRef, rawRead) {
     }
   }
   if (coveredStartCol === -1 || coveredEndCol - coveredStartCol < 2) {
-    return { alignedRef: rawRef, alignedRead: rawRead };
+    return { alignedRef: alignedRef.join(''), alignedRead: alignedRead.join('') };
   }
 
   let changed = true;
@@ -2196,9 +3099,40 @@ export function leftAlignStrings(rawRef, rawRead) {
         while (end + 1 < coveredEndCol && alignedRead[end + 1] === '-' && alignedRef[end + 1] !== '-') {
           end += 1;
         }
+        // Simplify adjacent D+I edge matches into direct aligned bases
+        if (end + 1 < coveredEndCol && alignedRef[end + 1] === '-' && alignedRead[end + 1] !== '-') {
+          const iStart = end + 1;
+          let iEnd = iStart;
+          while (iEnd + 1 < coveredEndCol && alignedRef[iEnd + 1] === '-' && alignedRead[iEnd + 1] !== '-') {
+            iEnd += 1;
+          }
+          if (alignedRef[end] !== 'N' && alignedRef[end] === alignedRead[iStart]) {
+            alignedRead[end] = alignedRead[iStart];
+            alignedRef.splice(iStart, 1);
+            alignedRead.splice(iStart, 1);
+            coveredEndCol -= 1;
+            changed = true;
+            continue;
+          }
+          if (alignedRef[start] !== 'N' && alignedRef[start] === alignedRead[iStart]) {
+            alignedRead[start] = alignedRead[iStart];
+            alignedRef.splice(iStart, 1);
+            alignedRead.splice(iStart, 1);
+            coveredEndCol -= 1;
+            changed = true;
+            continue;
+          }
+          if (alignedRef[end] !== 'N' && alignedRef[end] === alignedRead[iEnd]) {
+            alignedRef[iEnd] = alignedRef[end];
+            alignedRef.splice(end, 1);
+            alignedRead.splice(end, 1);
+            coveredEndCol -= 1;
+            changed = true;
+            continue;
+          }
+        }
         while (start - 1 > coveredStartCol) {
           if (alignedRead[start - 1] === '-') {
-            // Merge adjacent deletion block
             start -= 1;
             changed = true;
             continue;
@@ -2227,6 +3161,38 @@ export function leftAlignStrings(rawRef, rawRead) {
         let end = k;
         while (end + 1 < coveredEndCol && alignedRef[end + 1] === '-' && alignedRead[end + 1] !== '-') {
           end += 1;
+        }
+        // Simplify adjacent I+D edge matches into direct aligned bases
+        if (end + 1 < coveredEndCol && alignedRead[end + 1] === '-' && alignedRef[end + 1] !== '-') {
+          const dStart = end + 1;
+          let dEnd = dStart;
+          while (dEnd + 1 < coveredEndCol && alignedRead[dEnd + 1] === '-' && alignedRef[dEnd + 1] !== '-') {
+            dEnd += 1;
+          }
+          if (alignedRead[end] !== 'N' && alignedRead[end] === alignedRef[dStart]) {
+            alignedRead[dStart] = alignedRead[end];
+            alignedRef.splice(end, 1);
+            alignedRead.splice(end, 1);
+            coveredEndCol -= 1;
+            changed = true;
+            continue;
+          }
+          if (alignedRead[start] !== 'N' && alignedRead[start] === alignedRef[dStart]) {
+            alignedRef[start] = alignedRef[dStart];
+            alignedRef.splice(dStart, 1);
+            alignedRead.splice(dStart, 1);
+            coveredEndCol -= 1;
+            changed = true;
+            continue;
+          }
+          if (alignedRead[end] !== 'N' && alignedRead[end] === alignedRef[dEnd]) {
+            alignedRead[dEnd] = alignedRead[end];
+            alignedRef.splice(end, 1);
+            alignedRead.splice(end, 1);
+            coveredEndCol -= 1;
+            changed = true;
+            continue;
+          }
         }
         while (start - 1 > coveredStartCol) {
           if (alignedRef[start - 1] === '-') {
@@ -2466,8 +3432,31 @@ export function gotohSemiGlobal(reference, sequence, orientation = 'forward', fo
   const normalized = leftAlignStrings(refOut.join(''), readOut.join(''));
   const metrics = computeAlignmentMetrics(normalized.alignedRef, normalized.alignedRead);
 
-  const refBasesCovered = metrics.coveredCols - (normalized.alignedRef.split('-').length - 1);
-  // Compute exact refCoverage from covered ref span
+  if (useBand) {
+    let hasDenseCluster = false;
+    const alen = normalized.alignedRef.length;
+    if (alen >= 30) {
+      const winErr = new Uint8Array(alen);
+      let curSum = 0;
+      for (let k = 0; k < alen; k += 1) {
+        const rb = normalized.alignedRef[k];
+        const qb = normalized.alignedRead[k];
+        const isErr = (rb === '-' || qb === '-' || (rb !== 'N' && qb !== 'N' && rb !== qb)) ? 1 : 0;
+        winErr[k] = isErr;
+        curSum += isErr;
+        if (k >= 30) curSum -= winErr[k - 30];
+        if (k >= 29 && curSum >= 10) {
+          hasDenseCluster = true;
+          break;
+        }
+      }
+    }
+    if (hasDenseCluster) {
+      return gotohSemiGlobal(reference, sequence, orientation, true);
+    }
+  }
+
+  // Compute exact refCoverage from covered span capped by non-N ref base coverage
   let firstRef = -1;
   let lastRef = -1;
   let rp = i;
@@ -2480,8 +3469,10 @@ export function gotohSemiGlobal(reference, sequence, orientation = 'forward', fo
       }
     }
   }
-  const refSpan = firstRef !== -1 ? (lastRef - firstRef + 1) : Math.max(0, refBasesCovered);
-  const refCoverage = n ? refSpan / n : 0;
+  const refSpan = firstRef !== -1 ? (lastRef - firstRef + 1) : 0;
+  const spanCoverage = n ? refSpan / n : 0;
+  const nonNCoverage = n ? (metrics.matches + metrics.mismatches + metrics.deletedRefBases) / n : 0;
+  const refCoverage = Math.min(spanCoverage, nonNCoverage);
 
   if (useBand && (metrics.identity < 0.85 || refCoverage < 0.65)) {
     return gotohSemiGlobal(reference, sequence, orientation, true);
@@ -2494,6 +3485,7 @@ export function gotohSemiGlobal(reference, sequence, orientation = 'forward', fo
     orientation,
     refStartOffset: i,
     identity: metrics.identity,
+    rawIdentity: metrics.rawIdentity,
     refCoverage
   };
 }
@@ -2505,8 +3497,8 @@ export function alignCandidate(reference, sequence, orientation, refIndex = null
   let result = gotohSemiGlobal(reference, trimmed, orientation, false);
   if (
     trimmed.length < sequence.length &&
-    sequence.length <= reference.length + 600 &&
-    (result.identity < 0.85 || (result.refCoverage ?? 0) < 0.65)
+    sequence.length <= reference.length + 1200 &&
+    (result.identity < 0.85 || (result.refCoverage ?? 0) < 0.90)
   ) {
     const untrimmed = gotohSemiGlobal(reference, sequence, orientation, true);
     if (untrimmed.score > result.score) result = untrimmed;
@@ -2704,19 +3696,59 @@ export function getSignalReads(stat, mode) {
   return stat.editedReads;
 }
 
+export function wilsonCI95(k, n) {
+  const total = Number(n) || 0;
+  if (total <= 0) return { low: 0, high: 0, pctLow: 0, pctHigh: 0 };
+  const hits = Math.max(0, Math.min(total, Number(k) || 0));
+  const z = 1.959963984540054;
+  const z2 = z * z;
+  const p = hits / total;
+  const denom = 1 + z2 / total;
+  const center = (p + z2 / (2 * total)) / denom;
+  const radius = (z * Math.sqrt((p * (1 - p) + z2 / (4 * total)) / total)) / denom;
+  const low = Math.max(0, center - radius);
+  const high = Math.min(1, center + radius);
+  return { low, high, pctLow: low * 100, pctHigh: high * 100 };
+}
+
 export function getExpectedEditReads(stat, expectedEdit) {
   if (!expectedEdit || stat.refBase !== expectedEdit.from) return 0;
   return stat[expectedEdit.to] || 0;
 }
 
-function classifyReadPrimeOutcome(edits, primeModel) {
+function isIntendedEditObservable(ie, coveredStart, coveredEnd, nSet, refLength) {
+  if (!coveredStart || !coveredEnd) return false;
+  if (ie.type === 'insertion') {
+    const p1 = ie.position;
+    const p2 = refLength ? Math.min(refLength, ie.position + 1) : (ie.position + 1);
+    return coveredStart <= p1 && coveredEnd >= p2 && !nSet.has(p1) && !nSet.has(p2);
+  }
+  const startP = ie.position;
+  const endP = ie.endPosition || ie.position;
+  if (coveredStart > startP || coveredEnd < endP) return false;
+  for (let p = startP; p <= endP; p += 1) {
+    if (nSet.has(p)) return false;
+  }
+  return true;
+}
+
+function classifyReadPrimeOutcome(edits, primeModel, refLength = 0) {
   if (!primeModel || !primeModel.intendedEdits || !primeModel.intendedEdits.length) return null;
+  const nSet = new Set(edits.nPositions || []);
+  const coveredStart = edits.coveredStart || 0;
+  const coveredEnd = edits.coveredEnd || 0;
+  for (const ie of primeModel.intendedEdits) {
+    if (!isIntendedEditObservable(ie, coveredStart, coveredEnd, nSet, refLength)) {
+      return 'uncovered';
+    }
+  }
+
   const intendedKeys = primeModel.intendedKeys;
   const matchedIntended = new Set();
   let unwantedIndels = 0;
   let unwantedSubs = 0;
 
-  for (const edit of edits.items) {
+  for (const edit of edits.items || []) {
     const cls = classifyEdit(edit, primeModel);
     if (cls === 'intended') {
       matchedIntended.add(editKey(edit));
@@ -2732,18 +3764,201 @@ function classifyReadPrimeOutcome(edits, primeModel) {
 
   if (allIntended && !hasUnwanted) return 'pureIntended';
   if (allIntended && hasUnwanted) return 'intendedWithUnwanted';
-  if (someIntended) return 'partialIntended';
+  if (someIntended && !hasUnwanted) return 'partialIntended';
+  if (someIntended && hasUnwanted) return 'partialIntendedWithUnwanted';
   if (unwantedIndels > 0) return 'unwantedIndel';
   if (unwantedSubs > 0) return 'unwantedSub';
   return 'unedited';
+}
+
+export function recomputePrimeMetricsFromAlleles(sample, primeModel) {
+  if (!sample || !sample.positionRows) return null;
+  const refLen = sample.positionRows.length;
+  const ignorePositions = primeModel && primeModel.ignorePositions ? primeModel.ignorePositions : null;
+
+  for (let i = 0; i < refLen; i += 1) {
+    const row = sample.positionRows[i];
+    row.intendedEditReads = 0;
+    row.unwantedEditReads = 0;
+    row.ignoredRegion = !!(ignorePositions && ignorePositions.has(row.position));
+  }
+
+  const hasPrime = !!(primeModel && primeModel.intendedEdits && primeModel.intendedEdits.length);
+  if (!hasPrime) {
+    if (sample.qc) sample.qc.primeSummary = null;
+    return null;
+  }
+
+  const counts = {
+    pureIntendedReads: 0,
+    intendedWithUnwantedReads: 0,
+    partialIntendedReads: 0,
+    partialIntendedWithUnwantedReads: 0,
+    unwantedIndelReads: 0,
+    unwantedSubReads: 0,
+    uneditedReads: 0,
+    uncoveredReads: 0
+  };
+
+  for (const allele of sample.alleles || []) {
+    const nReads = allele.nReads || 0;
+    if (!nReads) continue;
+    const nPosSet = new Set(allele.nPositions || []);
+    const items = allele.edits || [];
+    const intendedPos = new Set();
+    const unwantedPos = new Set();
+
+    for (const edit of items) {
+      const cls = classifyEdit(edit, primeModel);
+      if (cls !== 'intended' && cls !== 'unwanted') continue;
+      if (edit.type === 'substitution') {
+        if (edit.position < 1 || edit.position > refLen || nPosSet.has(edit.position)) continue;
+        if (cls === 'intended') intendedPos.add(edit.position);
+        else unwantedPos.add(edit.position);
+      } else if (edit.type === 'deletion') {
+        const endPos = edit.endPosition || edit.position;
+        for (let p = edit.position; p <= endPos; p += 1) {
+          if (p < 1 || p > refLen || nPosSet.has(p)) continue;
+          if (cls === 'intended') intendedPos.add(p);
+          else unwantedPos.add(p);
+        }
+      } else if (edit.type === 'insertion') {
+        const p = Math.max(1, Math.min(refLen, edit.position));
+        if (p < 1 || p > refLen || nPosSet.has(p) || String(edit.alt || '').includes('N')) continue;
+        if (cls === 'intended') intendedPos.add(p);
+        else unwantedPos.add(p);
+      }
+    }
+
+    for (const p of intendedPos) sample.positionRows[p - 1].intendedEditReads += nReads;
+    for (const p of unwantedPos) sample.positionRows[p - 1].unwantedEditReads += nReads;
+
+    const outcome = classifyReadPrimeOutcome(
+      { items, coveredStart: allele.coveredStart, coveredEnd: allele.coveredEnd, nPositions: allele.nPositions || [] },
+      primeModel,
+      refLen
+    );
+    if (outcome === 'pureIntended') counts.pureIntendedReads += nReads;
+    else if (outcome === 'intendedWithUnwanted') counts.intendedWithUnwantedReads += nReads;
+    else if (outcome === 'partialIntended') counts.partialIntendedReads += nReads;
+    else if (outcome === 'partialIntendedWithUnwanted') counts.partialIntendedWithUnwantedReads += nReads;
+    else if (outcome === 'unwantedIndel') counts.unwantedIndelReads += nReads;
+    else if (outcome === 'unwantedSub') counts.unwantedSubReads += nReads;
+    else if (outcome === 'unedited') counts.uneditedReads += nReads;
+    else if (outcome === 'uncovered') counts.uncoveredReads += nReads;
+  }
+
+  const alignedReads = sample.qc?.alignedReads ?? (sample.alleles || []).reduce((s, a) => s + (a.nReads || 0), 0);
+  const evaluableReads = Math.max(0, alignedReads - counts.uncoveredReads);
+  const unwantedOnlyReads = counts.unwantedIndelReads + counts.unwantedSubReads;
+  const pct = (val, den) => (den ? (val / den) * 100 : 0);
+
+  const summary = {
+    ...counts,
+    unwantedOnlyReads,
+    evaluableReads,
+    alignedReads,
+    pureIntendedPct: pct(counts.pureIntendedReads, evaluableReads),
+    intendedWithUnwantedPct: pct(counts.intendedWithUnwantedReads, evaluableReads),
+    partialIntendedPct: pct(counts.partialIntendedReads, evaluableReads),
+    partialIntendedWithUnwantedPct: pct(counts.partialIntendedWithUnwantedReads, evaluableReads),
+    unwantedIndelPct: pct(counts.unwantedIndelReads, evaluableReads),
+    unwantedSubPct: pct(counts.unwantedSubReads, evaluableReads),
+    unwantedOnlyPct: pct(unwantedOnlyReads, evaluableReads),
+    uneditedPct: pct(counts.uneditedReads, evaluableReads),
+    uncoveredPct: pct(counts.uncoveredReads, alignedReads)
+  };
+  if (sample.qc) sample.qc.primeSummary = summary;
+  return summary;
+}
+
+export function computeBaseEditPurityFromAlleles(sample, targets, expectedEdit) {
+  if (!sample || !expectedEdit || !expectedEdit.from || !expectedEdit.to) return null;
+  const scope = targets && targets.size ? targets : null;
+  let scopeIndelMin = 1;
+  let scopeIndelMax = Infinity;
+  if (scope) {
+    let minTarget = Infinity;
+    let maxTarget = 0;
+    for (const pos of scope) {
+      if (pos < minTarget) minTarget = pos;
+      if (pos > maxTarget) maxTarget = pos;
+    }
+    scopeIndelMin = Math.max(1, minTarget - 5);
+    scopeIndelMax = maxTarget + 5;
+  }
+  let alignedReads = 0;
+  let expectedPureReads = 0;
+  let expectedWithByproductReads = 0;
+  let byproductOnlyReads = 0;
+  let uneditedScopeReads = 0;
+
+  for (const allele of sample.alleles || []) {
+    const nReads = allele.nReads || 0;
+    if (!nReads) continue;
+    alignedReads += nReads;
+    let hasExpected = false;
+    let hasOtherSubInScope = false;
+    let hasScopeIndel = false;
+
+    for (const edit of allele.edits || []) {
+      if (edit.type === 'substitution') {
+        if (scope && !scope.has(edit.position)) continue;
+        if (edit.ref === expectedEdit.from && edit.alt === expectedEdit.to) {
+          hasExpected = true;
+        } else {
+          hasOtherSubInScope = true;
+        }
+      } else if (edit.type === 'deletion' || edit.type === 'insertion') {
+        const editEnd = edit.endPosition ?? edit.position;
+        if (!scope || (editEnd >= scopeIndelMin && edit.position <= scopeIndelMax)) {
+          hasScopeIndel = true;
+        }
+      }
+    }
+    if (!scope && allele.hasIndel) hasScopeIndel = true;
+    if (hasExpected && !hasOtherSubInScope && !hasScopeIndel) expectedPureReads += nReads;
+    else if (hasExpected) expectedWithByproductReads += nReads;
+    else if (hasOtherSubInScope || hasScopeIndel) byproductOnlyReads += nReads;
+    else uneditedScopeReads += nReads;
+  }
+
+  let fromExpectedSubReads = 0;
+  let fromAllSubReads = 0;
+  for (const row of sample.positionRows || []) {
+    if (scope && !scope.has(row.position)) continue;
+    if (row.refBase !== expectedEdit.from) continue;
+    fromExpectedSubReads += Number(row[expectedEdit.to]) || 0;
+    fromAllSubReads += Number(row.substitutionReads) || 0;
+  }
+
+  const totalEditedScopeReads = expectedPureReads + expectedWithByproductReads + byproductOnlyReads;
+  const pct = (v, d) => (d ? (v / d) * 100 : 0);
+  return {
+    label: expectedEdit.label,
+    alignedReads,
+    expectedPureReads,
+    expectedWithByproductReads,
+    byproductOnlyReads,
+    uneditedScopeReads,
+    totalEditedScopeReads,
+    expectedPurePct: pct(expectedPureReads, alignedReads),
+    expectedWithByproductPct: pct(expectedWithByproductReads, alignedReads),
+    byproductOnlyPct: pct(byproductOnlyReads, alignedReads),
+    uneditedScopePct: pct(uneditedScopeReads, alignedReads),
+    productPurityPct: pct(expectedPureReads, totalEditedScopeReads),
+    baseLevelPurityPct: pct(fromExpectedSubReads, fromAllSubReads)
+  };
 }
 
 export async function analyzeSample(group, parsedGroup, reference, settings, onProgress, options = {}) {
   const yieldFn = options.yieldFn || null;
   const isCancelled = options.isCancelled || null;
   const refIndex = options.refIndex || buildRefIndex(reference);
+  const refIndex9 = reference.length >= 60 ? buildRefIndex(reference, 9) : null;
   const minIdentity = normalizeFraction(settings.minIdentity ?? 0.8, 0.8);
-  const minCoverage = normalizeFraction(settings.minCoverage ?? 0.25, 0.25);
+  const minCoverage = normalizeFraction(settings.minCoverage ?? 0.7, 0.7);
+  const useKmerPrefilter = Boolean(refIndex9 && minIdentity >= 0.70 && minCoverage >= 0.30);
 
   const stats = Array.from({ length: reference.length }, (_, idx) => ({
     position: idx + 1,
@@ -2770,6 +3985,8 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
   let alignedReads = 0;
   let noIndelReads = 0;
   let anyIndelReads = 0;
+  let frameshiftIndelReads = 0;
+  let inframeIndelReads = 0;
   let editedReads = 0;
   let noIndelSubstitutionEditedReads = 0;
   let noIndelCMutationReads = 0;
@@ -2779,14 +3996,6 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
   let lowCoverageReads = 0;
   let totalIdentity = 0;
   let identityWeight = 0;
-  const primeCounts = {
-    pureIntendedReads: 0,
-    intendedWithUnwantedReads: 0,
-    partialIntendedReads: 0,
-    unwantedIndelReads: 0,
-    unwantedSubReads: 0,
-    uneditedReads: 0
-  };
 
   const primeModel = settings.primeModel || null;
   const uniqueRows = Array.from(parsedGroup.unique.values()).sort((a, b) => b.count - a.count);
@@ -2794,6 +4003,16 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
   for (let idx = 0; idx < uniqueRows.length; idx += 1) {
     if (isCancelled && isCancelled()) throw new Error('Analysis was canceled.');
     const row = uniqueRows[idx];
+    if (useKmerPrefilter && row.sequence.length >= 40) {
+      const fwd9 = countKmerHits(row.sequence, refIndex9, 1);
+      if (fwd9 <= 1) {
+        const rev9 = countKmerHits(reverseComplement(row.sequence), refIndex9, 1);
+        if (rev9 <= 1) {
+          lowIdentityReads += row.count;
+          continue;
+        }
+      }
+    }
     const alignment = alignRead(reference, row.sequence, refIndex);
 
     // Check identity first, then coverage so every excluded read goes to exactly one bucket
@@ -2810,13 +4029,16 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
     alignedReads += row.count;
     totalIdentity += alignment.identity * row.count;
     identityWeight += row.count;
-    if (!edits.hasIndel) noIndelReads += row.count;
-    else anyIndelReads += row.count;
-    if (edits.hasAnyEdit) editedReads += row.count;
-
-    for (const size of edits.indelSizes) {
-      indelSizeCounts.set(size, (indelSizeCounts.get(size) || 0) + row.count);
+    if (!edits.hasIndel) {
+      noIndelReads += row.count;
+    } else {
+      anyIndelReads += row.count;
+      const netIndel = edits.insertionCount - edits.deletionCount;
+      indelSizeCounts.set(netIndel, (indelSizeCounts.get(netIndel) || 0) + row.count);
+      if (Math.abs(netIndel) % 3 !== 0) frameshiftIndelReads += row.count;
+      else inframeIndelReads += row.count;
     }
+    if (edits.hasAnyEdit) editedReads += row.count;
 
     // Coverage accounting: exclude N-masked positions from coveredReads denominator, record in stat.N
     const nPosSet = new Set(edits.nPositions);
@@ -2832,12 +4054,9 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
       }
     }
 
-    // Per-read unique position Sets prevent ANY counter from double-counting (>100%)
     const subPos = new Map();
     const delPos = new Set();
     const insPos = new Set();
-    const intendedPos = new Set();
-    const unwantedPos = new Set();
     const editedPos = new Set();
 
     let hasSubstitutionEdit = false;
@@ -2845,7 +4064,6 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
     let hasGMutation = false;
 
     for (const edit of edits.items) {
-      const editClass = classifyEdit(edit, primeModel);
       if (edit.type === 'substitution') {
         const stat = stats[edit.position - 1];
         if (!stat || nPosSet.has(edit.position)) continue;
@@ -2854,24 +4072,18 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
         if (stat.refBase === 'G') hasGMutation = true;
         if (!subPos.has(edit.position)) subPos.set(edit.position, edit.alt);
         editedPos.add(edit.position);
-        if (editClass === 'intended') intendedPos.add(edit.position);
-        else if (editClass === 'unwanted') unwantedPos.add(edit.position);
       } else if (edit.type === 'deletion') {
         const endPos = edit.endPosition || edit.position;
         for (let p = edit.position; p <= endPos; p += 1) {
           if (p < 1 || p > reference.length || nPosSet.has(p)) continue;
           delPos.add(p);
           editedPos.add(p);
-          if (editClass === 'intended') intendedPos.add(p);
-          else if (editClass === 'unwanted') unwantedPos.add(p);
         }
       } else if (edit.type === 'insertion') {
         const p = Math.max(1, Math.min(reference.length, edit.position));
-        if (!stats[p - 1] || nPosSet.has(p)) continue;
+        if (!stats[p - 1] || nPosSet.has(p) || String(edit.alt || '').includes('N')) continue;
         insPos.add(p);
         editedPos.add(p);
-        if (editClass === 'intended') intendedPos.add(p);
-        else if (editClass === 'unwanted') unwantedPos.add(p);
       }
     }
 
@@ -2893,12 +4105,6 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
     for (const p of indelUnion) {
       stats[p - 1].indelReads += row.count;
     }
-    for (const p of intendedPos) {
-      stats[p - 1].intendedEditReads += row.count;
-    }
-    for (const p of unwantedPos) {
-      stats[p - 1].unwantedEditReads += row.count;
-    }
     for (const p of editedPos) {
       stats[p - 1].editedReads += row.count;
     }
@@ -2909,14 +4115,6 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
       if (hasGMutation) noIndelGMutationReads += row.count;
       if (hasCMutation || hasGMutation) noIndelCgMutationReads += row.count;
     }
-
-    const peOutcome = classifyReadPrimeOutcome(edits, primeModel);
-    if (peOutcome === 'pureIntended') primeCounts.pureIntendedReads += row.count;
-    else if (peOutcome === 'intendedWithUnwanted') primeCounts.intendedWithUnwantedReads += row.count;
-    else if (peOutcome === 'partialIntended') primeCounts.partialIntendedReads += row.count;
-    else if (peOutcome === 'unwantedIndel') primeCounts.unwantedIndelReads += row.count;
-    else if (peOutcome === 'unwantedSub') primeCounts.unwantedSubReads += row.count;
-    else if (peOutcome === 'unedited') primeCounts.uneditedReads += row.count;
 
     alleles.push({
       sample: group.sample,
@@ -2943,15 +4141,13 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
     }
   }
 
+  alleles.sort((a, b) => b.nReads - a.nReads);
   alleles.forEach((allele) => {
     allele.ratio = alignedReads ? allele.nReads / alignedReads : 0;
   });
 
   const rows = stats.map((stat) => {
-    // Exact conservation invariant: refReads + substitutionReads + deletionReads === coveredReads
     const refReads = Math.max(0, stat.coveredReads - stat.substitutionReads - stat.deletionReads);
-    const displayReads = getSignalReads(stat, settings.signalMode);
-    const expectedEditReads = getExpectedEditReads(stat, settings.expectedEdit);
     return {
       sample: group.sample,
       position: stat.position,
@@ -2962,15 +4158,15 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
       deletionReads: stat.deletionReads,
       insertionReads: stat.insertionReads,
       indelReads: stat.indelReads,
-      intendedEditReads: stat.intendedEditReads,
-      unwantedEditReads: stat.unwantedEditReads,
+      intendedEditReads: 0,
+      unwantedEditReads: 0,
       ignoredRegion: !!(primeModel && primeModel.ignorePositions && primeModel.ignorePositions.has(stat.position)),
       editedReads: stat.editedReads,
-      displayReads,
+      displayReads: 0,
       denominator: stat.coveredReads,
-      percent: stat.coveredReads ? Math.min(100, displayReads / stat.coveredReads * 100) : 0,
-      expectedEditReads,
-      expectedEditPercent: stat.coveredReads ? Math.min(100, expectedEditReads / stat.coveredReads * 100) : 0,
+      percent: 0,
+      expectedEditReads: 0,
+      expectedEditPercent: 0,
       coveredReads: stat.coveredReads,
       A: stat.A,
       C: stat.C,
@@ -2980,7 +4176,6 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
     };
   });
 
-  const maxPercent = Math.max(0, ...rows.map((row) => row.percent));
   const warnings = [];
   (parsedGroup.warnings || []).forEach((warning) => warnings.push(warning));
   if (alignedReads < settings.minDepth) warnings.push('below minimum depth');
@@ -2991,23 +4186,7 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
   if (lowCoverageReads) warnings.push('low-coverage reads excluded');
   if (parsedGroup.keptRecords && !alignedReads) warnings.push('no reads passed alignment identity');
 
-  let primeSummary = null;
-  if (primeModel && primeModel.intendedEdits && primeModel.intendedEdits.length) {
-    const denom = alignedReads || 0;
-    primeSummary = {
-      ...primeCounts,
-      unwantedOnlyReads: primeCounts.unwantedIndelReads + primeCounts.unwantedSubReads,
-      pureIntendedPct: denom ? primeCounts.pureIntendedReads / denom * 100 : 0,
-      intendedWithUnwantedPct: denom ? primeCounts.intendedWithUnwantedReads / denom * 100 : 0,
-      partialIntendedPct: denom ? primeCounts.partialIntendedReads / denom * 100 : 0,
-      unwantedIndelPct: denom ? primeCounts.unwantedIndelReads / denom * 100 : 0,
-      unwantedSubPct: denom ? primeCounts.unwantedSubReads / denom * 100 : 0,
-      unwantedOnlyPct: denom ? (primeCounts.unwantedIndelReads + primeCounts.unwantedSubReads) / denom * 100 : 0,
-      uneditedPct: denom ? primeCounts.uneditedReads / denom * 100 : 0
-    };
-  }
-
-  return {
+  const sampleResult = {
     sample: group.sample,
     files: (group.files || []).map((f) => typeof f === 'string' ? f : (f.webkitRelativePath || f.name)),
     roles: Array.from(group.roles || []),
@@ -3020,6 +4199,8 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
       lowCoverageReads,
       noIndelReads,
       anyIndelReads,
+      frameshiftIndelReads,
+      inframeIndelReads,
       editedReads,
       noIndelSubstitutionEditedReads,
       noIndelCMutationReads,
@@ -3032,6 +4213,8 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
       droppedQuality: parsedGroup.droppedQuality,
       droppedN: parsedGroup.droppedN,
       maskedBases: parsedGroup.maskedBases || 0,
+      trimmedBases: parsedGroup.trimmedBases || 0,
+      phredOffset: parsedGroup.phredOffset || 33,
       malformedRecords: parsedGroup.malformedRecords,
       readLimitReached: parsedGroup.readLimitReached,
       pairedReads: parsedGroup.pairStats ? parsedGroup.pairStats.pairedReads : 0,
@@ -3039,14 +4222,27 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
       unjoinedPairs: parsedGroup.pairStats ? parsedGroup.pairStats.unjoinedPairs : 0,
       unpairedReads: parsedGroup.pairStats ? parsedGroup.pairStats.unpairedReads : 0,
       meanIdentity: identityWeight ? totalIdentity / identityWeight : 0,
-      primeSummary
+      primeSummary: null,
+      baseEditPurity: null
     },
     indelDistribution: Array.from(indelSizeCounts.entries()).map(([size, reads]) => ({ size, reads })).sort((a, b) => a.size - b.size),
     positionRows: rows,
-    alleles: alleles.sort((a, b) => b.nReads - a.nReads),
-    maxPercent,
+    alleles,
+    maxPercent: 0,
     warnings
   };
+
+  recomputePrimeMetricsFromAlleles(sampleResult, primeModel);
+  rows.forEach((row) => {
+    row.displayReads = getSignalReads(row, settings.signalMode);
+    row.percent = row.denominator ? Math.min(100, row.displayReads / row.denominator * 100) : 0;
+    row.expectedEditReads = getExpectedEditReads(row, settings.expectedEdit);
+    row.expectedEditPercent = row.denominator ? Math.min(100, row.expectedEditReads / row.denominator * 100) : 0;
+  });
+  sampleResult.maxPercent = Math.max(0, ...rows.map((row) => row.percent));
+  sampleResult.qc.baseEditPurity = computeBaseEditPurityFromAlleles(sampleResult, settings.targets, settings.expectedEdit);
+
+  return sampleResult;
 }
 
 export function groupMeanQuality(group) {
@@ -3056,7 +4252,7 @@ export function groupMeanQuality(group) {
   return group.meanQualityParts.reduce((sum, part) => sum + (part.mean * part.n), 0) / total;
 }
 
-// Smart auto-routing of sample groups across multi-site references using 7-mer similarity
+// Smart auto-routing of multiplexed samples across multi-site references using dense 7-mer similarity
 export function routeSampleToSites(parsedGroup, siteEntries) {
   if (!siteEntries || siteEntries.length <= 1) return siteEntries.map((s) => s.siteId);
   const topSeqs = Array.from(parsedGroup.unique.values())
@@ -3064,21 +4260,44 @@ export function routeSampleToSites(parsedGroup, siteEntries) {
     .slice(0, 40);
   if (!topSeqs.length) return [];
 
-  let bestSite = null;
-  let bestScore = 0;
-  for (const entry of siteEntries) {
-    let score = 0;
-    for (const row of topSeqs) {
-      const fwd = countKmerHits(row.sequence, entry.refIndex);
-      const rev = countKmerHits(reverseComplement(row.sequence), entry.refIndex);
-      score += Math.max(fwd, rev) * row.count;
+  const statsBySite = siteEntries.map((entry) => ({
+    siteId: entry.siteId,
+    matchedReads: 0,
+    totalScore: 0
+  }));
+  let totalReads = 0;
+
+  for (const row of topSeqs) {
+    totalReads += row.count;
+    let bestIdx = -1;
+    let bestFrac = 0;
+    for (let sIdx = 0; sIdx < siteEntries.length; sIdx += 1) {
+      const entry = siteEntries[sIdx];
+      const possible = Math.max(1, row.sequence.length - entry.refIndex.k + 1);
+      const fwd = countKmerHits(row.sequence, entry.refIndex, 1);
+      const rev = countKmerHits(reverseComplement(row.sequence), entry.refIndex, 1);
+      const hits = Math.max(fwd, rev);
+      const minHits = Math.min(8, Math.max(4, Math.floor(possible * 0.25)));
+      const hitFrac = hits / possible;
+      if (hits >= minHits && hitFrac >= 0.25) {
+        statsBySite[sIdx].totalScore += hitFrac * row.count;
+        if (hitFrac > bestFrac) {
+          bestFrac = hitFrac;
+          bestIdx = sIdx;
+        }
+      }
     }
-    if (score > bestScore) {
-      bestScore = score;
-      bestSite = entry.siteId;
+    if (bestIdx !== -1) {
+      statsBySite[bestIdx].matchedReads += row.count;
     }
   }
-  return bestSite && bestScore > 0 ? [bestSite] : [];
+
+  const bestScore = Math.max(0, ...statsBySite.map((s) => s.totalScore));
+  if (bestScore <= 0) return [];
+  return statsBySite
+    .filter((s) => (totalReads && s.matchedReads / totalReads >= 0.05) || s.totalScore >= bestScore * 0.90)
+    .sort((a, b) => b.totalScore - a.totalScore)
+    .map((s) => s.siteId);
 }
 
 // ---------------------------------------------------------------------------
@@ -3089,6 +4308,7 @@ export function recomputeSampleSignal(sample, settings) {
   const signalMode = settings.signalMode || 'all';
   const expectedEdit = settings.expectedEdit || null;
   const primeModel = settings.primeModel || null;
+  recomputePrimeMetricsFromAlleles(sample, primeModel);
   sample.positionRows.forEach((row) => {
     row.displayReads = getSignalReads(row, signalMode);
     row.percent = row.denominator ? Math.min(100, row.displayReads / row.denominator * 100) : 0;
@@ -3097,6 +4317,9 @@ export function recomputeSampleSignal(sample, settings) {
     row.ignoredRegion = !!(primeModel && primeModel.ignorePositions && primeModel.ignorePositions.has(row.position));
   });
   sample.maxPercent = Math.max(0, ...sample.positionRows.map((row) => row.percent));
+  if (sample.qc) {
+    sample.qc.baseEditPurity = computeBaseEditPurityFromAlleles(sample, settings.targets, expectedEdit);
+  }
 
   // Refresh depth warning based on alignedReads
   const filteredWarnings = (sample.warnings || []).filter((w) => w !== 'below minimum depth' && w !== 'below minimum reads');
@@ -3110,14 +4333,17 @@ export function recomputeSampleSignal(sample, settings) {
 // Run Building, Serialization & CSV/JSON/Report Exports
 // ---------------------------------------------------------------------------
 
-export function buildSiteResult(samples, siteConfig, labelFor = (s) => s) {
+export function buildSiteResult(samples, siteConfig, labelFor = (s) => s, options = {}) {
+  const includeAlleleRows = options.includeAlleleRows !== false;
   const rows = [];
   const alleles = [];
   const qcRows = [];
   for (const sample of samples) {
     const label = labelFor(sample.sample);
     for (const row of sample.positionRows) rows.push({ ...row, site: siteConfig.siteName, siteId: siteConfig.siteId, label });
-    for (const allele of sample.alleles) alleles.push({ ...allele, site: siteConfig.siteName, siteId: siteConfig.siteId, label });
+    if (includeAlleleRows) {
+      for (const allele of sample.alleles) alleles.push({ ...allele, site: siteConfig.siteName, siteId: siteConfig.siteId, label });
+    }
     qcRows.push({
       site: siteConfig.siteName,
       siteId: siteConfig.siteId,
@@ -3364,7 +4590,14 @@ export function buildConversionCsv(run, labelFor = (s) => s) {
 
 export function buildAlleleCsv(run, labelFor = (s) => s) {
   const header = ['site', 'sample', 'label', 'sequence', 'n_reads', 'ratio', 'orientation', 'identity', 'ref_coverage', 'edit_signature', 'mismatch_count', 'insertion_count', 'deletion_count', 'has_indel'];
-  const rows = run.alleleRows.map((row) => [
+  const sourceRows = (run && Array.isArray(run.sites) && run.sites.length)
+    ? getRunSites(run).flatMap((site) => (site.samples || []).flatMap((sample) => (sample.alleles || []).map((row) => ({
+      ...row,
+      site: site.siteName,
+      sample: row.sample || sample.sample
+    }))))
+    : (run?.alleleRows || []);
+  const rows = sourceRows.map((row) => [
     row.site,
     row.sample,
     labelFor(row.sample),
@@ -3387,8 +4620,8 @@ export function buildQcCsv(run, labelFor = (s) => s) {
   const header = [
     'site', 'sample', 'label', 'files', 'estimated_records', 'parsed_records',
     'passed_reads', 'aligned_reads', 'low_identity_reads', 'low_coverage_reads',
-    'no_indel_reads', 'any_indel_reads', 'edited_reads', 'unique_allele_sequences',
-    'mean_quality', 'mean_identity', 'dropped_short', 'dropped_quality', 'dropped_n', 'masked_bases',
+    'no_indel_reads', 'any_indel_reads', 'frameshift_indel_reads', 'inframe_indel_reads', 'edited_reads', 'unique_allele_sequences',
+    'mean_quality', 'mean_identity', 'dropped_short', 'dropped_quality', 'dropped_n', 'masked_bases', 'trimmed_bases', 'phred_offset',
     'malformed_records', 'paired_reads', 'joined_pairs', 'unjoined_pairs', 'unpaired_reads',
     'read_limit_reached', 'warnings'
   ];
@@ -3405,6 +4638,8 @@ export function buildQcCsv(run, labelFor = (s) => s) {
     row.lowCoverageReads || 0,
     row.noIndelReads,
     row.anyIndelReads || 0,
+    row.frameshiftIndelReads || 0,
+    row.inframeIndelReads || 0,
     row.editedReads,
     row.uniqueReads,
     row.meanQuality,
@@ -3413,6 +4648,8 @@ export function buildQcCsv(run, labelFor = (s) => s) {
     row.droppedQuality,
     row.droppedN,
     row.maskedBases || 0,
+    row.trimmedBases || 0,
+    row.phredOffset || 33,
     row.malformedRecords,
     row.pairedReads || 0,
     row.joinedPairs || 0,
@@ -3449,6 +4686,11 @@ export function buildSampleSummaryCsv(run, labelFor = (s) => s) {
     'pe_partial_intended_reads', 'pe_partial_intended_pct',
     'pe_unwanted_only_reads', 'pe_unwanted_only_pct',
     'pe_unedited_wt_reads', 'pe_unedited_wt_pct',
+    'target_max_edit_ci95_low_pct', 'target_max_edit_ci95_high_pct',
+    'frameshift_indel_reads', 'frameshift_indel_pct', 'inframe_indel_reads', 'inframe_indel_pct',
+    'be_product_purity_pct', 'be_expected_pure_reads', 'be_expected_with_byproduct_reads', 'be_byproduct_only_reads',
+    'pe_partial_with_unwanted_reads', 'pe_partial_with_unwanted_pct', 'pe_uncovered_reads', 'pe_evaluable_reads',
+    'trimmed_bases', 'phred_offset',
     'warnings'
   ];
   const rows = [];
@@ -3462,7 +4704,9 @@ export function buildSampleSummaryCsv(run, labelFor = (s) => s) {
       const bystanderRows = hasTargets
         ? sample.positionRows.filter((r) => !targets.has(r.position) && !r.ignoredRegion)
         : [];
-      const targetMax = targetRows.length ? Math.max(0, ...targetRows.map((r) => r.percent)) : '';
+      const targetTopRow = targetRows.length ? targetRows.slice().sort((a, b) => b.percent - a.percent)[0] : null;
+      const targetMax = targetTopRow ? targetTopRow.percent : '';
+      const targetCi = targetTopRow ? wilsonCI95(targetTopRow.displayReads, targetTopRow.denominator) : null;
       const targetMean = targetRows.length ? targetRows.reduce((s, r) => s + r.percent, 0) / targetRows.length : '';
       const targetIndelMax = targetRows.length
         ? Math.max(0, ...targetRows.map((r) => (r.denominator ? Math.min(100, (r.indelReads || 0) / r.denominator * 100) : 0)))
@@ -3488,8 +4732,12 @@ export function buildSampleSummaryCsv(run, labelFor = (s) => s) {
       }
 
       const pe = sample.qc.primeSummary;
+      const be = sample.qc.baseEditPurity || (expected ? computeBaseEditPurityFromAlleles(sample, targets, expected) : null);
       const anyIndelReads = sample.qc.anyIndelReads || 0;
-      const anyIndelPct = sample.qc.alignedReads ? (anyIndelReads / sample.qc.alignedReads * 100) : 0;
+      const aligned = sample.qc.alignedReads || 0;
+      const anyIndelPct = aligned ? (anyIndelReads / aligned * 100) : 0;
+      const frameshiftReads = sample.qc.frameshiftIndelReads || 0;
+      const inframeReads = sample.qc.inframeIndelReads || 0;
 
       rows.push([
         site.siteName,
@@ -3536,6 +4784,22 @@ export function buildSampleSummaryCsv(run, labelFor = (s) => s) {
         pe ? pe.unwantedOnlyPct : '',
         pe ? pe.uneditedReads : '',
         pe ? pe.uneditedPct : '',
+        targetCi ? targetCi.pctLow : '',
+        targetCi ? targetCi.pctHigh : '',
+        frameshiftReads,
+        aligned ? (frameshiftReads / aligned * 100) : 0,
+        inframeReads,
+        aligned ? (inframeReads / aligned * 100) : 0,
+        be ? be.productPurityPct : '',
+        be ? be.expectedPureReads : '',
+        be ? be.expectedWithByproductReads : '',
+        be ? be.byproductOnlyReads : '',
+        pe ? (pe.partialIntendedWithUnwantedReads || 0) : '',
+        pe ? (pe.partialIntendedWithUnwantedPct || 0) : '',
+        pe ? (pe.uncoveredReads || 0) : '',
+        pe ? (pe.evaluableReads ?? aligned) : '',
+        sample.qc.trimmedBases || 0,
+        sample.qc.phredOffset || 33,
         (sample.warnings || []).join('; ')
       ]);
     }
@@ -3647,6 +4911,10 @@ export function buildSummaryJson(run, activeSite, labelFor = (s) => s, options =
     markdownReport: 'amplicon_run_report.md',
     htmlReport: 'amplicon_run_report.html'
   };
+  const mergedOutputs = options.outputs ? { ...defaultOutputs, ...options.outputs } : { ...defaultOutputs };
+  Object.keys(mergedOutputs).forEach((key) => {
+    if (mergedOutputs[key] == null) delete mergedOutputs[key];
+  });
   const payload = {
     engineVersion: ENGINE_VERSION,
     alignmentParams: ALIGNMENT_PARAMS,
@@ -3663,9 +4931,10 @@ export function buildSummaryJson(run, activeSite, labelFor = (s) => s, options =
       lowIdentityReads: run.qcRows.reduce((sum, row) => sum + row.lowIdentityReads, 0),
       lowCoverageReads: run.qcRows.reduce((sum, row) => sum + (row.lowCoverageReads || 0), 0),
       maskedBases: run.qcRows.reduce((sum, row) => sum + (row.maskedBases || 0), 0),
+      trimmedBases: run.qcRows.reduce((sum, row) => sum + (row.trimmedBases || 0), 0),
       maxEditPercent: Math.max(0, ...sites.map((site) => site.maxPercent))
     },
-    outputs: options.outputs ? { ...defaultOutputs, ...options.outputs } : defaultOutputs,
+    outputs: mergedOutputs,
     sites: sites.map((site) => ({
       siteName: site.siteName,
       reference: site.reference,
@@ -3683,10 +4952,11 @@ export function buildSummaryJson(run, activeSite, labelFor = (s) => s, options =
       qcSettings: {
         minQ: site.settings.minQ,
         minBaseQ: site.settings.minBaseQ || 0,
+        trimQ: site.settings.trimQ || 0,
         minLen: site.settings.minLen,
         readLimit: hasFiniteReadLimit(site.settings.readLimit) ? site.settings.readLimit : 'all',
         minIdentity: site.settings.minIdentity,
-        minCoverage: site.settings.minCoverage ?? 0.25,
+        minCoverage: site.settings.minCoverage ?? 0.7,
         dropN: site.settings.dropN,
         autoPair: site.settings.autoPair !== false,
         minDepth: site.settings.minDepth
@@ -3868,14 +5138,29 @@ export function buildSvgFigure(site, options = {}) {
   const labelFor = options.labelFor || ((s) => s);
   const sortByMax = !!options.sortByMax;
   const cropMode = options.cropMode || 'full';
-  const scaleMax = resolveHeatmapScaleMax(site, options.scaleMax ?? 50);
+  const ctrlSample = options.controlSample
+    ? site.samples.find((s) => s.sample === options.controlSample) || null
+    : null;
+
+  const effCellPct = (row) => {
+    if (!ctrlSample) return row.percent;
+    const ctrlRow = ctrlSample.positionRows[row.position - 1];
+    return Math.max(0, row.percent - (ctrlRow ? ctrlRow.percent : 0));
+  };
+  const effSampleMax = (sample) => {
+    if (!ctrlSample) return sample.maxPercent;
+    return Math.max(0, ...sample.positionRows.map((r) => effCellPct(r)));
+  };
+
+  const effSiteMax = ctrlSample ? Math.max(0, ...site.samples.map((s) => effSampleMax(s))) : site.maxPercent;
+  const scaleMax = resolveHeatmapScaleMax({ ...site, maxPercent: effSiteMax }, options.scaleMax ?? 50);
 
   const settings = site.settings;
   const targets = settings.targets || new Set();
   const displayRange = resolveDisplayRange(site, cropMode);
   const spacerRegion = normalizeRegion(settings.spacerRegion, site.reference.length);
   const samples = site.samples.slice();
-  if (sortByMax) samples.sort((a, b) => b.maxPercent - a.maxPercent);
+  if (sortByMax) samples.sort((a, b) => effSampleMax(b) - effSampleMax(a));
 
   const cols = [];
   for (let pos = displayRange.start; pos <= displayRange.end; pos += 1) {
@@ -3887,8 +5172,11 @@ export function buildSvgFigure(site, options = {}) {
   const compact = panels.length > 1 || samples.length > 26;
   const cellW = compact ? (cols.length > 90 ? 7 : cols.length > 62 ? 9 : 13) : (cols.length > 90 ? 10 : 15);
   const rowH = compact ? 15 : 20;
+  const displayLabelFor = (sample) => (
+    ctrlSample && sample.sample === ctrlSample.sample ? `${labelFor(sample.sample)} (ctrl)` : labelFor(sample.sample)
+  );
   const maxLabelUnits = Math.max(8, ...samples.map((sample) => {
-    const lbl = clip(labelFor(sample.sample), compact ? 18 : 26);
+    const lbl = clip(displayLabelFor(sample), compact ? 18 : 26);
     let units = 0;
     for (const ch of lbl) units += ch.charCodeAt(0) > 0x7f ? 1.7 : 1;
     return units;
@@ -3904,11 +5192,13 @@ export function buildSvgFigure(site, options = {}) {
   const width = Math.max(820, panels.length * panelW + (panels.length - 1) * gap);
   const height = top + maxRows * rowH + sequenceH + bottom;
   const targetRanges = rangesFromPositions(Array.from(targets).filter((p) => p >= displayRange.start && p <= displayRange.end));
+  const baseTitle = options.title || site.siteName;
+  const fullTitle = ctrlSample ? `${baseTitle} (Δ vs ${labelFor(ctrlSample.sample)})` : baseTitle;
 
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Amplicon mutation heatmap">`;
   svg += '<rect width="100%" height="100%" fill="#ffffff"/>';
   svg += '<style>.title{font:700 italic 22px Arial,sans-serif;fill:#000}.axis{font:700 12px Arial,sans-serif;fill:#000}.row{font:700 12px Arial,sans-serif;fill:#000}.base{font:700 11px Arial,sans-serif;fill:#000}.tiny{font:700 10px Arial,sans-serif;fill:#000}.legend{font:700 13px Arial,sans-serif;fill:#000}.spacer{font:700 11px Arial,sans-serif;fill:#168b2b}.tick{font:700 9px Arial,sans-serif;fill:#556370}</style>';
-  svg += `<text x="${width / 2}" y="24" text-anchor="middle" class="title">${escapeHtml(options.title || site.siteName)}</text>`;
+  svg += `<text x="${width / 2}" y="24" text-anchor="middle" class="title">${escapeHtml(fullTitle)}</text>`;
 
   const edgeMinCols = Math.ceil(26 / Math.max(1, cellW));
   panels.forEach((panel, panelIndex) => {
@@ -3929,17 +5219,23 @@ export function buildSvgFigure(site, options = {}) {
 
     panel.forEach((sample, rowIndex) => {
       const y = top + rowIndex * rowH;
-      const label = labelFor(sample.sample);
+      const label = displayLabelFor(sample);
       const low = sample.qc.alignedReads < (settings.minDepth || 0);
+      const sMax = effSampleMax(sample);
       svg += `<text x="${ox + left - 8}" y="${y + rowH * 0.72}" text-anchor="end" class="row">${escapeHtml(clip(label, compact ? 18 : 26))}</text>`;
       for (let colIndex = 0; colIndex < cols.length; colIndex += 1) {
         const col = cols[colIndex];
         const row = sample.positionRows[col.position - 1];
         const x = ox + left + colIndex * cellW;
-        const fill = low ? '#e1e6ec' : heatColor(row.percent, scaleMax);
-        svg += `<rect class="heat-cell" data-sample="${escapeHtml(sample.sample)}" data-pos="${row.position}" x="${x}" y="${y}" width="${cellW}" height="${rowH}" fill="${fill}" stroke="#000" stroke-width=".65" shape-rendering="crispEdges"><title>${escapeHtml(label)} pos ${row.position} (${escapeHtml(row.refBase)}): ${formatPct(row.percent, 2)}% (${row.displayReads}/${row.denominator})</title></rect>`;
+        const pct = effCellPct(row);
+        const ctrlPct = ctrlSample ? (ctrlSample.positionRows[row.position - 1]?.percent || 0) : 0;
+        const fill = low ? '#e1e6ec' : heatColor(pct, scaleMax);
+        const titleText = ctrlSample
+          ? `${label} pos ${row.position} (${row.refBase}): ${formatPct(pct, 2)}% (raw ${formatPct(row.percent, 2)}% - ctrl ${formatPct(ctrlPct, 2)}%, ${row.displayReads}/${row.denominator})`
+          : `${label} pos ${row.position} (${row.refBase}): ${formatPct(pct, 2)}% (${row.displayReads}/${row.denominator})`;
+        svg += `<rect class="heat-cell" data-sample="${escapeHtml(sample.sample)}" data-pos="${row.position}" x="${x}" y="${y}" width="${cellW}" height="${rowH}" fill="${fill}" stroke="#000" stroke-width=".65" shape-rendering="crispEdges"><title>${escapeHtml(titleText)}</title></rect>`;
       }
-      svg += `<text x="${ox + left + cols.length * cellW + 8}" y="${y + rowH * 0.72}" class="axis">${formatPct(sample.maxPercent, 1)}%</text>`;
+      svg += `<text x="${ox + left + cols.length * cellW + 8}" y="${y + rowH * 0.72}" class="axis">${formatPct(sMax, 1)}%</text>`;
     });
 
     targetRanges.forEach((range) => {
@@ -4241,7 +5537,7 @@ export function buildBaseCompositionSvg(site, sample, options = {}) {
       svg += `<rect x="${x - 1}" y="${top}" width="${barW + 2}" height="${plotH}" fill="none" stroke="#e00000" stroke-width="1.3"/>`;
     }
     svg += `<text x="${x + barW / 2}" y="${top + plotH + 14}" text-anchor="middle" class="bx" fill="${targets.has(row.position) ? '#d60000' : '#18212b'}">${escapeHtml(row.refBase)}</text>`;
-    if (idx === 0 || idx === rows.length - 1 || row.position % 5 === 0) {
+    if (idx === 0 || idx === rows.length - 1 || (row.position % 5 === 0 && idx >= 2 && idx <= rows.length - 3)) {
       svg += `<text x="${x + barW / 2}" y="${top + plotH + 27}" text-anchor="middle" class="ax">${row.position}</text>`;
     }
   });
@@ -4268,15 +5564,19 @@ export function buildIndelDistributionSvg(site, sample, options = {}) {
   }
   let lt20 = 0;
   let gt20 = 0;
+  let balancedZero = 0;
   for (const item of sample.indelDistribution || []) {
     if (item.size < -20) lt20 += item.reads;
     else if (item.size > 20) gt20 += item.reads;
-    else if (item.size !== 0) bins.set(item.size, (bins.get(item.size) || 0) + item.reads);
+    else if (item.size === 0) balancedZero += item.reads;
+    else bins.set(item.size, (bins.get(item.size) || 0) + item.reads);
   }
 
   const ordered = [
     { label: '≤-21', size: -21, reads: lt20 },
-    ...Array.from(bins.entries()).map(([size, reads]) => ({ label: String(size), size, reads })),
+    ...Array.from(bins.entries()).filter(([s]) => s < 0).map(([size, reads]) => ({ label: String(size), size, reads })),
+    ...(balancedZero > 0 ? [{ label: '0 (bal)', size: 0, reads: balancedZero }] : []),
+    ...Array.from(bins.entries()).filter(([s]) => s > 0).map(([size, reads]) => ({ label: String(size), size, reads })),
     { label: '≥+21', size: 21, reads: gt20 }
   ];
   const maxPct = Math.max(5, Math.ceil(Math.max(0, ...ordered.map((b) => b.reads / denom * 100)) * 1.15));
@@ -4291,11 +5591,15 @@ export function buildIndelDistributionSvg(site, sample, options = {}) {
   const plotH = 180;
   const width = Math.max(660, left + plotW + right);
   const height = top + plotH + bottom;
+  const anyIndels = sample.qc.anyIndelReads || 0;
+  const fsText = anyIndels
+    ? `, Frameshift ${formatPct((sample.qc.frameshiftIndelReads || 0) / anyIndels * 100, 1)}%`
+    : '';
 
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Indel size distribution">`;
   svg += '<rect width="100%" height="100%" fill="#ffffff"/>';
   svg += '<style>.t{font:700 14px Arial,sans-serif;fill:#18212b}.ax{font:700 10px Arial,sans-serif;fill:#5d6b78}.lg{font:700 11px Arial,sans-serif;fill:#18212b}</style>';
-  svg += `<text x="${left}" y="25" class="t">${escapeHtml(site.siteName)} — ${escapeHtml(labelFor(sample.sample))} Indel Length Distribution (${formatInt(sample.qc.anyIndelReads || 0)} indel reads, ${formatPct((sample.qc.anyIndelReads || 0) / denom * 100, 2)}%)</text>`;
+  svg += `<text x="${left}" y="25" class="t">${escapeHtml(site.siteName)} — ${escapeHtml(labelFor(sample.sample))} Indel Length Distribution (${formatInt(anyIndels)} indel reads, ${formatPct(anyIndels / denom * 100, 2)}%${fsText})</text>`;
 
   for (let i = 0; i <= 4; i += 1) {
     const val = (maxPct / 4) * i;
@@ -4309,16 +5613,16 @@ export function buildIndelDistributionSvg(site, sample, options = {}) {
     const h = (pct / maxPct) * plotH;
     const x = left + idx * (barW + gap);
     const y = top + plotH - h;
-    const color = b.size < 0 ? '#b42318' : '#2468b3';
+    const color = b.size < 0 ? '#b42318' : (b.size === 0 ? '#64748b' : '#2468b3');
     if (h > 0) {
       svg += `<rect x="${x}" y="${y.toFixed(2)}" width="${barW}" height="${Math.max(1.5, h).toFixed(2)}" fill="${color}"><title>Indel ${b.label} bp: ${formatInt(b.reads)} (${formatPct(pct, 2)}%)</title></rect>`;
     }
-    if (b.size === -21 || b.size === 21 || b.size % 5 === 0) {
+    if (b.size === -21 || b.size === 21 || b.size === 0 || (b.size % 5 === 0 && Math.abs(b.size) <= 15)) {
       svg += `<text x="${x + barW / 2}" y="${top + plotH + 14}" text-anchor="middle" class="ax">${escapeHtml(b.label)}</text>`;
     }
   });
 
-  svg += `<text x="${left + plotW / 2}" y="${height - 14}" text-anchor="middle" class="ax">Indel size (bp: negative = deletion, positive = insertion)</text>`;
+  svg += `<text x="${left + plotW / 2}" y="${height - 14}" text-anchor="middle" class="ax">Net indel size per read (bp: negative = deletion, positive = insertion)</text>`;
   svg += '</svg>';
   return svg;
 }
@@ -4342,12 +5646,20 @@ export function buildReport(run, activeSite, labelFor = (s) => s) {
   const expectedSummaryRows = sites.flatMap((site) => {
     const summary = buildExpectedEditSummary(site, labelFor);
     if (!summary) return [];
-    return summary.rows.map((row) => `| ${site.siteName} | ${row.sample} | ${summary.label} | ${row.expectedReads} | ${row.denominator} | ${formatPct(row.percent, 3)}% | ${row.topPosition ? `${row.topPosition.position} ${row.topPosition.refBase}, ${formatPct(row.topPosition.expectedEditPercent, 3)}%` : 'none'} |`);
+    return summary.rows.map((row) => {
+      const ci = wilsonCI95(row.expectedReads, row.denominator);
+      return `| ${site.siteName} | ${row.sample} | ${summary.label} | ${row.expectedReads} | ${row.denominator} | ${formatPct(row.percent, 3)}% (${formatPct(ci.pctLow, 2)}–${formatPct(ci.pctHigh, 2)}%) | ${row.topPosition ? `${row.topPosition.position} ${row.topPosition.refBase}, ${formatPct(row.topPosition.expectedEditPercent, 3)}%` : 'none'} |`;
+    });
   });
+  const bePurityRows = sites.flatMap((site) => site.samples.flatMap((sample) => {
+    const be = sample.qc.baseEditPurity;
+    if (!be) return [];
+    return `| ${site.siteName} | ${labelFor(sample.sample)} | ${be.label} | ${formatPct(be.expectedPurePct, 2)}% (${be.expectedPureReads}) | ${formatPct(be.expectedWithByproductPct, 2)}% (${be.expectedWithByproductReads}) | ${formatPct(be.byproductOnlyPct, 2)}% (${be.byproductOnlyReads}) | ${formatPct(be.productPurityPct, 2)}% |`;
+  }));
   const primeRows = sites.flatMap((site) => site.samples.flatMap((sample) => {
     const pe = sample.qc.primeSummary;
     if (!pe) return [];
-    return `| ${site.siteName} | ${labelFor(sample.sample)} | ${formatPct(pe.pureIntendedPct, 2)}% (${pe.pureIntendedReads}) | ${formatPct(pe.intendedWithUnwantedPct, 2)}% (${pe.intendedWithUnwantedReads}) | ${formatPct(pe.partialIntendedPct, 2)}% (${pe.partialIntendedReads}) | ${formatPct(pe.unwantedOnlyPct, 2)}% (${pe.unwantedOnlyReads}) | ${formatPct(pe.uneditedPct, 2)}% (${pe.uneditedReads}) |`;
+    return `| ${site.siteName} | ${labelFor(sample.sample)} | ${formatPct(pe.pureIntendedPct, 2)}% (${pe.pureIntendedReads}) | ${formatPct(pe.intendedWithUnwantedPct, 2)}% (${pe.intendedWithUnwantedReads}) | ${formatPct(pe.partialIntendedPct, 2)}% (${pe.partialIntendedReads}) | ${formatPct(pe.partialIntendedWithUnwantedPct || 0, 2)}% (${pe.partialIntendedWithUnwantedReads || 0}) | ${formatPct(pe.unwantedOnlyPct, 2)}% (${pe.unwantedOnlyReads}) | ${formatPct(pe.uneditedPct, 2)}% (${pe.uneditedReads}) | ${pe.uncoveredReads || 0} / ${pe.evaluableReads ?? pe.alignedReads} |`;
   }));
   const sampleRows = sites.flatMap((site) => site.samples.map((sample) => `| ${site.siteName} | ${sample.sample} | ${labelFor(sample.sample)} | ${sample.qc.passedReads} | ${sample.qc.alignedReads} | ${sample.qc.lowIdentityReads} | ${sample.qc.lowCoverageReads || 0} | ${sample.qc.uniqueReads} | ${formatPct(sample.qc.meanQuality, 2)} | ${formatPct(sample.qc.meanIdentity * 100, 2)}% | ${formatPct(sample.maxPercent, 3)}% | ${sample.warnings.join('; ') || 'OK'} |`));
 
@@ -4364,11 +5676,12 @@ export function buildReport(run, activeSite, labelFor = (s) => s) {
     `- Displayed site at export: ${displayed.siteName}`,
     `- Sample number filter: ${serializeSampleRange(run.sampleRange).label}`,
     `- Minimum mean Q: ${settings.minQ}`,
+    `- 3' Mott quality trimming: ${settings.trimQ ? `Q${settings.trimQ}` : 'off'}`,
     `- Minimum base Q masking: ${settings.minBaseQ ? `Q${settings.minBaseQ}` : 'off'}`,
     `- Minimum read length: ${settings.minLen} bp`,
     `- Read limit per sample: ${formatReadLimit(settings.readLimit)}`,
-    `- Minimum alignment identity: ${formatPct(settings.minIdentity * 100, 1)}%`,
-    `- Minimum alignment coverage: ${formatPct((settings.minCoverage ?? 0.25) * 100, 1)}%`,
+    `- Minimum alignment identity (gap-compressed): ${formatPct(settings.minIdentity * 100, 1)}%`,
+    `- Minimum alignment coverage: ${formatPct((settings.minCoverage ?? 0.7) * 100, 1)}%`,
     `- Gotoh alignment scoring: match=+${ALIGNMENT_PARAMS.match}, mismatch=${ALIGNMENT_PARAMS.mismatch}, gapOpen=${ALIGNMENT_PARAMS.gapOpen}, gapExtend=${ALIGNMENT_PARAMS.gapExtend}`,
     `- Max edit percentage: ${formatPct(maxEdit, 3)}%`,
     '',
@@ -4381,16 +5694,24 @@ export function buildReport(run, activeSite, labelFor = (s) => s) {
     ...(expectedSummaryRows.length ? [
       '## Expected Edit Summary',
       '',
-      '| site | sample | model | expected reads | covered target-position reads | current-target rate | top expected position |',
+      '| site | sample | model | expected reads | covered target-position reads | current-target rate (Wilson 95% CI) | top expected position |',
       '| --- | --- | --- | ---: | ---: | ---: | --- |',
       ...expectedSummaryRows,
+      ''
+    ] : []),
+    ...(bePurityRows.length ? [
+      '## Base Editing Read-Level Product Purity',
+      '',
+      '| site | sample | edit | pure expected | expected + byproduct | byproduct only | product purity |',
+      '| --- | --- | --- | ---: | ---: | ---: | ---: |',
+      ...bePurityRows,
       ''
     ] : []),
     ...(primeRows.length ? [
       '## Prime Editing Read-Level Classification',
       '',
-      '| site | sample | pure intended | intended + unwanted | partial intended | unwanted only | unedited WT |',
-      '| --- | --- | ---: | ---: | ---: | ---: | ---: |',
+      '| site | sample | pure intended | intended + unwanted | partial (clean) | partial + unwanted | unwanted only | unedited WT | uncovered / evaluable |',
+      '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
       ...primeRows,
       ''
     ] : []),
@@ -4402,9 +5723,9 @@ export function buildReport(run, activeSite, labelFor = (s) => s) {
     '',
     '## Notes',
     '',
-    `- Reads were aligned with semi-global Gotoh affine-gap DP with left-alignment normalization and filtered at ${formatPct(settings.minIdentity * 100, 1)}% identity and ${formatPct((settings.minCoverage ?? 0.25) * 100, 1)}% reference coverage.`,
+    `- Reads were aligned with semi-global Gotoh affine-gap DP with canonical left-alignment and filtered at ${formatPct(settings.minIdentity * 100, 1)}% gap-compressed identity and ${formatPct((settings.minCoverage ?? 0.7) * 100, 1)}% non-N reference coverage; binomial intervals use Wilson 95% confidence bounds.`,
     '- Edit percentages use position-level non-N covered reads as the denominator; terminal no-coverage gaps are not counted as deletion edits.',
-    '- Raw R1/R2 FASTQ files are grouped by sample name and joined by overlap consensus (including dovetail read-through trimming) when possible; unjoined pairs are reported in QC exports.',
+    '- Raw R1/R2 FASTQ files are paired 1-to-1 per lane and joined using Edgar & Flyvbjerg (2015) Bayesian Phred consensus with dovetail read-through trimming and narrow indel-tolerant overlap fallback.',
     '- Joined FASTQ files take precedence when raw and joined files are provided for the same sample to avoid double counting.'
   ].join('\n');
 }
@@ -4436,28 +5757,47 @@ export function buildHtmlReport(run, activeSite, options = {}) {
   const expectedSummaryRows = sites.flatMap((site) => {
     const summary = buildExpectedEditSummary(site, labelFor);
     if (!summary) return [];
-    return summary.rows.map((row) => htmlRow([
-      site.siteName,
-      row.sample,
-      summary.label,
-      formatInt(row.expectedReads),
-      formatInt(row.denominator),
-      `${formatPct(row.percent, 3)}%`,
-      row.topPosition ? `${row.topPosition.position} ${row.topPosition.refBase}, ${formatPct(row.topPosition.expectedEditPercent, 3)}%` : 'none'
-    ]));
+    return summary.rows.map((row) => {
+      const ci = wilsonCI95(row.expectedReads, row.denominator);
+      return htmlRow([
+        site.siteName,
+        row.sample,
+        summary.label,
+        formatInt(row.expectedReads),
+        formatInt(row.denominator),
+        `${formatPct(row.percent, 3)}% (${formatPct(ci.pctLow, 2)}–${formatPct(ci.pctHigh, 2)}%)`,
+        row.topPosition ? `${row.topPosition.position} ${row.topPosition.refBase}, ${formatPct(row.topPosition.expectedEditPercent, 3)}%` : 'none'
+      ]);
+    });
   }).join('');
+
+  const bePurityRows = sites.flatMap((site) => site.samples.flatMap((sample) => {
+    const be = sample.qc.baseEditPurity;
+    if (!be) return [];
+    return htmlRow([
+      site.siteName,
+      labelFor(sample.sample),
+      be.label,
+      `${formatPct(be.expectedPurePct, 2)}% (${formatInt(be.expectedPureReads)})`,
+      `${formatPct(be.expectedWithByproductPct, 2)}% (${formatInt(be.expectedWithByproductReads)})`,
+      `${formatPct(be.byproductOnlyPct, 2)}% (${formatInt(be.byproductOnlyReads)})`,
+      `${formatPct(be.productPurityPct, 2)}%`
+    ]);
+  })).join('');
 
   const primeSummaryRows = sites.flatMap((site) => site.samples.flatMap((sample) => {
     const pe = sample.qc.primeSummary;
-    if (!pe) return '';
+    if (!pe) return [];
     return htmlRow([
       site.siteName,
       labelFor(sample.sample),
       `${formatPct(pe.pureIntendedPct, 2)}% (${formatInt(pe.pureIntendedReads)})`,
       `${formatPct(pe.intendedWithUnwantedPct, 2)}% (${formatInt(pe.intendedWithUnwantedReads)})`,
       `${formatPct(pe.partialIntendedPct, 2)}% (${formatInt(pe.partialIntendedReads)})`,
+      `${formatPct(pe.partialIntendedWithUnwantedPct || 0, 2)}% (${formatInt(pe.partialIntendedWithUnwantedReads || 0)})`,
       `${formatPct(pe.unwantedOnlyPct, 2)}% (${formatInt(pe.unwantedOnlyReads)})`,
-      `${formatPct(pe.uneditedPct, 2)}% (${formatInt(pe.uneditedReads)})`
+      `${formatPct(pe.uneditedPct, 2)}% (${formatInt(pe.uneditedReads)})`,
+      `${formatInt(pe.uncoveredReads || 0)} / ${formatInt(pe.evaluableReads ?? pe.alignedReads)}`
     ]);
   })).join('');
 
@@ -4478,7 +5818,7 @@ export function buildHtmlReport(run, activeSite, options = {}) {
 
   const figureMarkup = sites.length > 1
     ? sites.map((site) => {
-      const svg = buildSvgFigure(site, { ...options, title: site.siteName });
+      const svg = buildSvgFigure(site, { ...options, controlSample: site.siteId === displayed.siteId ? options.controlSample : undefined, title: site.siteName });
       return svg ? `<div class="site-figure"><h3>${escapeHtml(site.siteName)}</h3>${svg}</div>` : '';
     }).join('')
     : buildSvgFigure(displayed, options);
@@ -4535,15 +5875,16 @@ export function buildHtmlReport(run, activeSite, options = {}) {
       <h2>Site Summary</h2>
       <table><thead><tr><th>site</th><th>reference</th><th>samples</th><th>QC-passed reads</th><th>alignment-passed reads</th><th>max per-base edit</th><th>target positions</th></tr></thead><tbody>${siteSummaryRows}</tbody></table>
     </section>
-    ${expectedSummaryRows ? `<section><h2>Expected Edit Summary</h2><table><thead><tr><th>site</th><th>sample</th><th>model</th><th>expected reads</th><th>covered target reads</th><th>current-target rate</th><th>top expected position</th></tr></thead><tbody>${expectedSummaryRows}</tbody></table></section>` : ''}
-    ${primeSummaryRows ? `<section><h2>Prime Editing Read-Level Classification</h2><table><thead><tr><th>site</th><th>sample</th><th>pure intended</th><th>intended + unwanted</th><th>partial intended</th><th>unwanted only</th><th>unedited WT</th></tr></thead><tbody>${primeSummaryRows}</tbody></table></section>` : ''}
+    ${expectedSummaryRows ? `<section><h2>Expected Edit Summary</h2><table><thead><tr><th>site</th><th>sample</th><th>model</th><th>expected reads</th><th>covered target reads</th><th>current-target rate (Wilson 95% CI)</th><th>top expected position</th></tr></thead><tbody>${expectedSummaryRows}</tbody></table></section>` : ''}
+    ${bePurityRows ? `<section><h2>Base Editing Read-Level Product Purity</h2><table><thead><tr><th>site</th><th>sample</th><th>edit</th><th>pure expected</th><th>expected + byproduct</th><th>byproduct only</th><th>product purity</th></tr></thead><tbody>${bePurityRows}</tbody></table></section>` : ''}
+    ${primeSummaryRows ? `<section><h2>Prime Editing Read-Level Classification</h2><table><thead><tr><th>site</th><th>sample</th><th>pure intended</th><th>intended + unwanted</th><th>partial (clean)</th><th>partial + unwanted</th><th>unwanted only</th><th>unedited WT</th><th>uncovered / evaluable</th></tr></thead><tbody>${primeSummaryRows}</tbody></table></section>` : ''}
     <section>
       <h2>Sample Summary</h2>
       <table><thead><tr><th>site</th><th>sample</th><th>label</th><th>QC-passed</th><th>aligned</th><th>low-identity</th><th>low-coverage</th><th>unique alleles</th><th>mean Q</th><th>mean identity</th><th>max edit</th><th>warnings</th></tr></thead><tbody>${sampleRows}</tbody></table>
     </section>
     <section>
       <h2>Methods &amp; Provenance</h2>
-      <p class="note">Amplicon Analyzer v${ENGINE_VERSION}: Gotoh affine-gap semi-global alignment (match +${ALIGNMENT_PARAMS.match}, mismatch ${ALIGNMENT_PARAMS.mismatch}, gapOpen ${ALIGNMENT_PARAMS.gapOpen}, gapExtend ${ALIGNMENT_PARAMS.gapExtend}) with canonical left-alignment. QC &amp; filter settings: min mean Q ${settings.minQ}, base Q masking ${settings.minBaseQ ? `Q${settings.minBaseQ}` : 'off'}, min length ${settings.minLen} bp, read limit ${escapeHtml(formatReadLimit(settings.readLimit))}, min identity ${formatPct(settings.minIdentity * 100, 1)}%, min coverage ${formatPct((settings.minCoverage ?? 0.25) * 100, 1)}%, drop N reads ${settings.dropN ? 'on' : 'off'}, auto-pair R1/R2 ${settings.autoPair !== false ? 'on' : 'off'}, min depth highlight ${settings.minDepth || 0}. Sample filter: ${escapeHtml(sampleRangeText)}.</p>
+      <p class="note">Amplicon Analyzer v${ENGINE_VERSION}: Gotoh affine-gap semi-global alignment (match +${ALIGNMENT_PARAMS.match}, mismatch ${ALIGNMENT_PARAMS.mismatch}, gapOpen ${ALIGNMENT_PARAMS.gapOpen}, gapExtend ${ALIGNMENT_PARAMS.gapExtend}) with canonical left-alignment and Edgar &amp; Flyvbjerg (2015) Bayesian paired-end consensus. QC &amp; filter settings: min mean Q ${settings.minQ}, 3' Mott trim ${settings.trimQ ? `Q${settings.trimQ}` : 'off'}, base Q masking ${settings.minBaseQ ? `Q${settings.minBaseQ}` : 'off'}, min length ${settings.minLen} bp, read limit ${escapeHtml(formatReadLimit(settings.readLimit))}, min gap-compressed identity ${formatPct(settings.minIdentity * 100, 1)}%, min non-N coverage ${formatPct((settings.minCoverage ?? 0.7) * 100, 1)}%, drop N reads ${settings.dropN ? 'on' : 'off'}, auto-pair R1/R2 ${settings.autoPair !== false ? 'on' : 'off'}, min depth highlight ${settings.minDepth || 0}. Sample filter: ${escapeHtml(sampleRangeText)}.</p>
     </section>
   </main>
 </body>

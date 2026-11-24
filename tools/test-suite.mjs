@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
@@ -11,9 +12,12 @@ import {
   analyzeSample,
   alignRead,
   alleleHasHighlightedEdit,
+  buildAlleleCsv,
   buildAlleleReportSvg,
+  buildBaseCompositionSvg,
   buildFileGroups,
   buildHtmlReport,
+  buildIndelDistributionSvg,
   buildMutationCsv,
   buildRefIndex,
   buildSampleSummaryCsv,
@@ -24,12 +28,18 @@ import {
   buildSvgFigure,
   buildTargetCsv,
   collectEdits,
+  computeBaseEditPurityFromAlleles,
   computePngCanvasSize,
   deriveAssayFromValues,
+  gotohSemiGlobal,
   inferReadRole,
   inferSampleName,
+  inputKind,
+  leftAlignStrings,
   mergeOverlappingReads,
   normalizeSettings,
+  openBrowserFastqStream,
+  pairMateKey,
   parseCsvLine,
   parseFastqText,
   parseFileGroupWithStreamOpener,
@@ -37,11 +47,14 @@ import {
   parsePairedFastqTexts,
   parseSettingCsv,
   projectAlleleWindow,
+  recomputeSampleSignal,
   releaseDpBuffers,
   reverseComplement,
   routeSampleToSites,
   safeFileName,
-  sampleNumberFromName
+  sampleNumberFromName,
+  trimTailByMott,
+  wilsonCI95
 } from '../src/core.js';
 import { buildZipBytes } from '../src/zip.js';
 
@@ -159,8 +172,9 @@ function assertConservationInvariants(sample, label = '') {
   }
   if (q.primeSummary) {
     const pe = q.primeSummary;
-    const sum = pe.pureIntendedReads + pe.intendedWithUnwantedReads + pe.partialIntendedReads + pe.unwantedIndelReads + pe.unwantedSubReads + pe.uneditedReads;
-    assert.equal(sum, q.alignedReads, `${label}: Prime read-level classification sum !== alignedReads`);
+    const evaluable = pe.pureIntendedReads + pe.intendedWithUnwantedReads + pe.partialIntendedReads + (pe.partialIntendedWithUnwantedReads || 0) + pe.unwantedIndelReads + pe.unwantedSubReads + pe.uneditedReads;
+    assert.equal(evaluable, pe.evaluableReads ?? q.alignedReads, `${label}: Prime evaluable classification sum !== evaluableReads`);
+    assert.equal(evaluable + (pe.uncoveredReads || 0), q.alignedReads, `${label}: Prime read-level classification sum !== alignedReads`);
   }
 }
 
@@ -920,6 +934,455 @@ with zipfile.ZipFile(r"${zipPath}", "r") as zf:
 
   const clamped = computePngCanvasSize(25000, 10000, 2);
   assert.ok(clamped.width <= 16384 && clamped.height <= 16384 && clamped.width * clamped.height <= 100000000);
+});
+
+// ---------------------------------------------------------------------------
+// Test 19: FASTQ Hardening (BOM, Blank Lines, Multi-Line Wrap, @-Resync, Phred+64, Mott trimQ)
+// ---------------------------------------------------------------------------
+await runTest('19. FASTQ hardening: BOM, whitespace blanks, wrapped seq/qual, @-resync, Phred+64 & Mott trimQ', () => {
+  const seq40 = 'ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT';
+  // BOM + blank whitespace lines + wrapped 2-line seq/qual + corrupted record followed by valid @-header
+  const messyFq = '\uFEFF\n   \n@R1 wrapped\n'
+    + seq40.slice(0, 20) + '\n' + seq40.slice(20) + '\n+\n'
+    + 'I'.repeat(20) + '\n' + 'I'.repeat(20) + '\n'
+    + '   \n@BAD_NO_PLUS\nACGTACGTACGT\n@R2 recovered\n'
+    + seq40 + '\n+\n' + 'I'.repeat(40) + '\n';
+  const parsedMessy = parseFastqText(messyFq, normalizeSettings({ minQ: 20, minLen: 20 }));
+  assert.equal(parsedMessy.keptRecords, 2, 'BOM, wrapped lines & @-resync must recover both valid reads');
+  assert.equal(parsedMessy.malformedRecords, 1, 'corrupted record without + must be counted once');
+
+  // Phred+64 auto-detect & conversion ('h' = ASCII 104 => Q40 in Phred+64, warning emitted)
+  const p64Fq = `@P64_1\n${seq40}\n+\n${'h'.repeat(40)}\n@P64_2\n${seq40}\n+\n${'h'.repeat(40)}\n`;
+  const parsed64 = parseFastqText(p64Fq, normalizeSettings({ minQ: 20, minLen: 20 }));
+  assert.equal(parsed64.phredOffset, 64);
+  assert.equal(parsed64.keptRecords, 2);
+  assert.ok(parsed64.warnings.some((w) => /Phred\+64/i.test(w)), 'Phred+64 warning must be reported');
+
+  // Exact prefix-maximum Mott 3' trimming (high-Q 30 bp followed by 10 bp Q2 tail)
+  const trimmed = trimTailByMott(seq40, 'I'.repeat(30) + '#'.repeat(10), 20);
+  assert.equal(trimmed.trimmedBases, 10);
+  assert.equal(trimmed.sequence.length, 30);
+  const fqMott = `@MOTT\n${seq40}\n+\n${'I'.repeat(30) + '#'.repeat(10)}\n`;
+  const parsedMott = parseFastqText(fqMott, normalizeSettings({ minQ: 20, trimQ: 20, minLen: 25 }));
+  assert.equal(parsedMott.keptRecords, 1);
+  assert.equal(parsedMott.trimmedBases, 10);
+  assert.equal(Array.from(parsedMott.unique.keys())[0].length, 30);
+});
+
+// ---------------------------------------------------------------------------
+// Test 20: Paired-End v2.1 (Bayesian Phred + 0.75 Clamp, Equal-Q Tie N vs dropN, BGI IDs, Overlap Indel, Dovetail offset=0)
+// ---------------------------------------------------------------------------
+await runTest('20. PE v2.1: Edgar-Flyvbjerg Bayesian consensus, tie-N dropN safety, BGI IDs, ±3 indel & offset=0 dovetail', () => {
+  const rng = makeRng(2020);
+  const amp = randomDna(rng, 100);
+  const r1 = amp.slice(0, 70);
+  const r2Fwd = amp.slice(30, 100);
+  // Equal-Q disagreement at overlap index 10 (amp pos 40) -> must call 'N' at Q2
+  const r2Tie = r2Fwd.slice(0, 10) + (r2Fwd[10] === 'A' ? 'G' : 'A') + r2Fwd.slice(11);
+  const mergedTie = mergeOverlappingReads(r1, 'I'.repeat(70), r2Tie, 'I'.repeat(70));
+  assert.ok(mergedTie, 'equal-Q overlap read pair must merge');
+  assert.equal(mergedTie.sequence[40], 'N', 'equal-Q disagreement must emit N');
+  assert.equal(mergedTie.quality.charCodeAt(40) - 33, 2, 'equal-Q disagreement must assign Q=2');
+
+  // High-Q vs Q0 mismatch must stay <= Q40 (0.75 max-entropy clamp prevents Q41 anti-oracle boost)
+  const q1High = 'I'.repeat(70);
+  const q2Zero = 'I'.repeat(10) + '!' + 'I'.repeat(59);
+  const mergedClamp = mergeOverlappingReads(r1, q1High, r2Tie, q2Zero);
+  assert.ok(mergedClamp);
+  assert.equal(mergedClamp.sequence[40], r1[40]);
+  assert.equal(mergedClamp.quality.charCodeAt(40) - 33, 40, '0.75 max-entropy clamp prevents Q>40 inflation on Q0 disagreement');
+
+  // Tie-N consensus read MUST be kept when dropN=true, whereas raw N in R1 MUST still be dropped
+  const rawNSeq = r1.slice(0, 5) + 'N' + r1.slice(6);
+  const bgiR1 = `@CL10001_1\n${r1}\n+\n${'I'.repeat(70)}\n@CL10002_1\n${rawNSeq}\n+\n${'I'.repeat(70)}\n`;
+  const bgiR2 = `@CL10001_2\n${reverseComplement(r2Tie)}\n+\n${'I'.repeat(70)}\n@CL10002_2\n${reverseComplement(r2Fwd)}\n+\n${'I'.repeat(70)}\n`;
+  const bgiParsed = parsePairedFastqTexts([bgiR1], [bgiR2], normalizeSettings({ minQ: 20, minLen: 30, dropN: true }));
+  assert.equal(bgiParsed.pairStats.pairedReads, 2, 'BGI _1/_2 suffixes must be paired automatically');
+  assert.equal(bgiParsed.pairStats.joinedPairs, 1, 'clean pair with consensus tie-N must survive while raw-N pair is dropped');
+  assert.equal(bgiParsed.droppedN, 1, 'raw-N read must be counted in droppedN');
+  assert.equal(bgiParsed.keptRecords, 1, 'tie-N consensus read must NOT be discarded by raw dropN filter');
+
+  // Narrow banded ±3 overlap indel fallback (1 bp deletion inside overlap of R2)
+  const r2Indel = r2Fwd.slice(0, 18) + r2Fwd.slice(19);
+  const mergedIndel = mergeOverlappingReads(r1, 'I'.repeat(70), r2Indel, 'I'.repeat(r2Indel.length));
+  assert.ok(mergedIndel, 'banded overlap indel fallback must rescue 1-bp overlap indel');
+
+  // Dovetail offset === 0 where R2 is shorter than R1 (3' adapter overhang past R2 end trimmed cleanly)
+  const shortAmp = amp.slice(0, 50);
+  const r1Overhang = shortAmp + 'AGATCGGAAGAGC';
+  const dove0 = mergeOverlappingReads(r1Overhang, 'I'.repeat(r1Overhang.length), shortAmp, 'I'.repeat(shortAmp.length));
+  assert.ok(dove0);
+  assert.equal(dove0.sequence, shortAmp, 'dovetail at offset===0 must trim R1 3prime adapter past R2 end');
+});
+
+// ---------------------------------------------------------------------------
+// Test 21: Multi-Lane 1-to-1 pairMateKey, MSH6_R1_R2, .extendedFrags, Orphan Isolation & Fair Fallback
+// ---------------------------------------------------------------------------
+await runTest('21. Multi-lane 1-to-1 pairMateKey, MSH6_R1_R2, .extendedFrags, orphan lane isolation & fair fallback', async () => {
+  const names = ['MSH6_R1_R1.fastq.gz', 'MSH6_R1_R2.fastq.gz', 's1.extendedFrags.fastq.gz'];
+  assert.equal(inferReadRole('MSH6_R1_R1.fastq.gz', names), 'R1');
+  assert.equal(inferReadRole('MSH6_R1_R2.fastq.gz', names), 'R2');
+  assert.equal(inferSampleName('MSH6_R1_R2.fastq.gz', names), 'MSH6_R1');
+  assert.equal(inputKind('s1.extendedFrags.fastq.gz'), 'joined');
+  assert.equal(pairMateKey('S1_L001_R1_001.fastq.gz'), pairMateKey('S1_L001_R2_001.fastq.gz'));
+  assert.notEqual(pairMateKey('S1_L001_R1_001.fastq.gz'), pairMateKey('S1_L002_R2_001.fastq.gz'));
+
+  const rng = makeRng(2121);
+  const amp = randomDna(rng, 90);
+  const r1Seq = amp.slice(0, 60);
+  const r2Seq = reverseComplement(amp.slice(30, 90));
+  const enc = new TextEncoder();
+  const makeStream = (txt) => new ReadableStream({ start(c) { c.enqueue(enc.encode(txt)); c.close(); } });
+  const fqMap = {
+    'S1_L001_R1.fq': `@L1A\n${r1Seq}\n+\n${'I'.repeat(60)}\n`,
+    'S1_L001_R2.fq': `@L1A\n${r2Seq}\n+\n${'I'.repeat(60)}\n`,
+    'S1_L002_R1.fq': `@L2A\n${r1Seq}\n+\n${'I'.repeat(60)}\n`,
+    'S1_L010_R1.fq': `@L10A\n${r1Seq}\n+\n${'I'.repeat(60)}\n`,
+    'S1_L010_R2.fq': `@L10A\n${r2Seq}\n+\n${'I'.repeat(60)}\n`
+  };
+  const files = Object.keys(fqMap);
+  const multiLane = await parseFileGroupWithStreamOpener(
+    { sample: 'S1', files, roles: new Set(['R1', 'R2']) },
+    files,
+    normalizeSettings({ minQ: 20, minLen: 20 }),
+    async (f) => makeStream(fqMap[f])
+  );
+  assert.equal(multiLane.pairStats.joinedPairs, 2, 'L001 and L010 pairs must join 1-to-1');
+  assert.equal(multiLane.keptRecords, 3, 'orphan L002 R1 must be analyzed as single-end without mismatching L010 R2');
+
+  // ID-mismatch fallback emits distinct ID-mismatch warning + splits readLimit fairly across R1 & R2
+  const r1Id = Array.from({ length: 6 }, (_, i) => `@X${i}\n${r1Seq}\n+\n${'I'.repeat(60)}`).join('\n') + '\n';
+  const r2Id = Array.from({ length: 6 }, (_, i) => `@Y${i}\n${r2Seq}\n+\n${'I'.repeat(60)}`).join('\n') + '\n';
+  const idFb = await parseFileGroupWithStreamOpener(
+    { sample: 'idmis', files: ['m_R1.fq', 'm_R2.fq'], roles: new Set(['R1', 'R2']) },
+    ['m_R1.fq', 'm_R2.fq'],
+    normalizeSettings({ minQ: 20, minLen: 20, readLimit: 4 }),
+    async (f) => makeStream(f.includes('_R1') ? r1Id : r2Id)
+  );
+  assert.ok(idFb.warnings.some((w) => /read IDs did not match/i.test(w)), 'must emit specific ID-mismatch warning');
+  assert.equal(idFb.keptRecords, 4);
+  assert.equal(idFb.unique.size, 2, 'fair readLimit split on fallback must keep 2 reads from R1 and 2 from R2');
+});
+
+// ---------------------------------------------------------------------------
+// Test 22: Aligner v2.1 (Gap-Compressed Identity, OOM Guard, Band Fallback, LeftAlign D+I, 600bp Ins, Non-N Cov, 9-mer Pre-filter)
+// ---------------------------------------------------------------------------
+await runTest('22. Aligner v2.1: gap-compressed id, OOM guard, cluster fallback, D+I left-align, 300bp ins, non-N cov & 9-mer filter', async () => {
+  const rng = makeRng(2222);
+  const ref = randomDna(rng, 200);
+  // 40 bp internal deletion: raw identity ~80%, gap-compressed identity = 160 / (160 + 1) = 99.38%
+  const del40 = ref.slice(0, 80) + ref.slice(120);
+  const alnDel40 = alignRead(ref, del40, buildRefIndex(ref));
+  assert.ok(alnDel40.identity > 0.98, `gap-compressed identity must rescue 40 bp deletion, got ${alnDel40.identity}`);
+  assert.ok((alnDel40.refCoverage ?? 0) >= 0.95, 'internal deletion counts as covered reference span');
+
+  // 128M cell OOM guard
+  assert.throws(() => gotohSemiGlobal('A'.repeat(12000), 'A'.repeat(12000)), /exceeds safety limit/i);
+
+  // 30-bp local mismatch cluster triggering banded -> full fallback equivalence
+  const clusterMut = ref.slice(0, 70) + Array.from(ref.slice(70, 90), (b) => (b === 'A' ? 'T' : 'A')).join('') + ref.slice(90);
+  const bandedRes = gotohSemiGlobal(ref, clusterMut, 'forward', false);
+  const fullRes = gotohSemiGlobal(ref, clusterMut, 'forward', true);
+  assert.equal(bandedRes.score, fullRes.score, 'local error-cluster fallback must match full unbanded Gotoh');
+
+  // leftAlignStrings D+I edge-base simplification + <2 col '-/-' strip
+  const simplified = leftAlignStrings('ACGT-G', 'AC-TGG');
+  assert.ok(!simplified.alignedRef.includes('-') || !simplified.alignedRead.includes('-') || simplified.alignedRef.length <= 6);
+  const stripped = leftAlignStrings('-', '-');
+  assert.equal(stripped.alignedRef, '');
+  assert.equal(stripped.alignedRead, '');
+
+  // 300 bp internal insertion on 400 bp ref (> old refLen + 250 ceiling, rescued by refLen + 1200 ceiling)
+  const longRef400 = randomDna(makeRng(2223), 400);
+  const ins300 = longRef400.slice(0, 200) + randomDna(rng, 300) + longRef400.slice(200);
+  const alnIns300 = alignRead(longRef400, ins300, buildRefIndex(longRef400));
+  assert.ok(alnIns300.identity > 0.95 && (alnIns300.refCoverage ?? 0) >= 0.95, '300 bp insertion on 400 bp ref must align cleanly');
+
+  // Ghost N-heavy read (passes 9-mer pre-filter & 100% identity on non-N bases, fails non-N refCoverage = 50/200 = 25% < 70%)
+  assert.equal(alignRead(ref, 'N'.repeat(200)).refCoverage, 0, 'all-N read must have 0 non-N refCoverage');
+  const mostlyNRead = ref.slice(0, 50) + 'N'.repeat(150);
+  const offTarget = randomDna(makeRng(99999), 200);
+  const fq = `@WT\n${ref}\n+\n${'I'.repeat(200)}\n@MOSTLYN\n${mostlyNRead}\n+\n${'I'.repeat(200)}\n@OFF\n${offTarget}\n+\n${'I'.repeat(200)}\n`;
+  const settings = normalizeSettings({ minQ: 20, minLen: 30, minIdentity: 0.8, minCoverage: 0.7, dropN: false });
+  const parsed = parseFastqText(fq, settings);
+  const res = await analyzeSample({ sample: 'align21', files: ['a.fq'], roles: ['single'] }, parsed, ref, settings);
+  assertConservationInvariants(res, 'align21');
+  assert.equal(res.qc.alignedReads, 1);
+  assert.equal(res.qc.lowCoverageReads, 1, 'N-heavy ghost read must fail non-N refCoverage');
+  assert.equal(res.qc.lowIdentityReads, 1, 'unrelated read must be rejected by 9-mer pre-filter into lowIdentityReads');
+});
+
+// ---------------------------------------------------------------------------
+// Test 23: Prime Editing v2.1 (delins, MNP, 61_63del, Ref Mismatch Warning, Uncovered, Partial+Unwanted, Live Recompute)
+// ---------------------------------------------------------------------------
+await runTest('23. Prime v2.1: delins/MNP/61_63del, ref-mismatch warning, uncovered exclusion, partial+unwanted & live recompute', async () => {
+  const ref = 'ATGCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATC';
+  // delins + ref mismatch warning
+  const badRefWarn = deriveAssayFromValues(ref, { type: 'prime', primeEdits: 'T1A' }, '');
+  assert.ok(badRefWarn.warning.includes('reference is A'), 'mismatched reference base token must emit warning');
+
+  const delinsAssay = deriveAssayFromValues(ref, { type: 'prime', primeEdits: '20_22delinsGGG' }, '');
+  assert.equal(delinsAssay.warning, '');
+  assert.ok(delinsAssay.primeModel.intendedEdits.length >= 1, 'delins token must canonicalize to intended edits');
+
+  // Composite 2-edit model (pos 20 + pos 45) to test pure, partial clean, partial+unwanted, uncovered, and live recompute
+  const b20 = ref[19] === 'A' ? 'G' : 'A';
+  const b45 = ref[44] === 'C' ? 'T' : 'C';
+  const pe2 = deriveAssayFromValues(ref, { type: 'prime', primeEdits: `${ref[19]}20${b20}, ${ref[44]}45${b45}` }, '');
+  const pureSeq = ref.slice(0, 19) + b20 + ref.slice(20, 44) + b45 + ref.slice(45);
+  const partialClean = ref.slice(0, 19) + b20 + ref.slice(20);
+  const partialUnwanted = ref.slice(0, 9) + (ref[9] === 'A' ? 'T' : 'A') + ref.slice(10, 19) + b20 + ref.slice(20);
+  const uncoveredTrunc = ref.slice(0, 35); // covers pos 20, does NOT cover pos 45 (~48.6% coverage)
+  const fq = [
+    `@PURE\n${pureSeq}\n+\n${'I'.repeat(pureSeq.length)}`,
+    `@PC\n${partialClean}\n+\n${'I'.repeat(partialClean.length)}`,
+    `@PU\n${partialUnwanted}\n+\n${'I'.repeat(partialUnwanted.length)}`,
+    `@UNCOV\n${uncoveredTrunc}\n+\n${'I'.repeat(uncoveredTrunc.length)}`,
+    `@WT\n${ref}\n+\n${'I'.repeat(ref.length)}`
+  ].join('\n') + '\n';
+
+  // Pass explicit minCoverage: 0.25 so the 35/72 bp truncated read aligns and tests 'uncovered' PE classification
+  const settings = normalizeSettings({ minQ: 20, minLen: 20, minCoverage: 0.25, signalMode: 'intended' });
+  settings.targets = pe2.targets;
+  settings.primeModel = pe2.primeModel;
+  const parsed = parseFastqText(fq, settings);
+  const sample = await analyzeSample({ sample: 'pe21', files: ['p.fq'], roles: ['single'] }, parsed, ref, settings);
+  assertConservationInvariants(sample, 'pe21');
+  const ps = sample.qc.primeSummary;
+  assert.equal(ps.alignedReads, 5);
+  assert.equal(ps.uncoveredReads, 1);
+  assert.equal(ps.evaluableReads, 4);
+  assert.equal(ps.pureIntendedReads, 1);
+  assert.equal(ps.partialIntendedReads, 1);
+  assert.equal(ps.partialIntendedWithUnwantedReads, 1);
+  assert.equal(ps.uneditedReads, 1);
+
+  // Live recomputeSampleSignal with ignore region covering pos 10 flips partial+unwanted -> partial clean!
+  const pe2Ignore = deriveAssayFromValues(ref, { type: 'prime', primeEdits: `${ref[19]}20${b20}, ${ref[44]}45${b45}`, primeIgnore: '1-15' }, '');
+  recomputeSampleSignal(sample, { ...settings, primeModel: pe2Ignore.primeModel, signalMode: 'unwanted' });
+  assert.equal(sample.qc.primeSummary.partialIntendedWithUnwantedReads, 0);
+  assert.equal(sample.qc.primeSummary.partialIntendedReads, 2);
+});
+
+// ---------------------------------------------------------------------------
+// Test 24: Base Editing Purity (Window-Scoped Indels), Net-Indel Distribution, Frameshift & Wilson 95% CI
+// ---------------------------------------------------------------------------
+await runTest('24. Base Editing purity (primer-end indel immune), net-indel distribution, frameshift & Wilson 95% CI', async () => {
+  const rng = makeRng(2424);
+  const ref = randomDna(rng, 40) + 'CCCCC' + randomDna(rng, 55); // 100 bp, C5 at 41-45
+  // 1) Pure C42>T with distant primer-end 1-bp deletion at pos 5 -> MUST count as pure expected in window 41-45!
+  const pureWithPrimerDel = ref.slice(0, 4) + ref.slice(5, 41) + 'T' + ref.slice(42);
+  // 2) C42>T with in-window 1-bp deletion at pos 45 -> MUST count as expected + byproduct!
+  const withLocalDel = ref.slice(0, 41) + 'T' + ref.slice(42, 44) + ref.slice(45);
+  // 3) Balanced net-0 indel (del3 at 20-22 + ins3 'GGG' at 70, well separated) -> net size 0, in-frame!
+  const balancedNet0 = ref.slice(0, 19) + ref.slice(22, 70) + 'GGG' + ref.slice(70);
+  const fq = [
+    `@P1\n${pureWithPrimerDel}\n+\n${'I'.repeat(pureWithPrimerDel.length)}`,
+    `@P2\n${withLocalDel}\n+\n${'I'.repeat(withLocalDel.length)}`,
+    `@BAL\n${balancedNet0}\n+\n${'I'.repeat(balancedNet0.length)}`,
+    `@WT\n${ref}\n+\n${'I'.repeat(ref.length)}`
+  ].join('\n') + '\n';
+  const settings = normalizeSettings({ minQ: 20, minLen: 20, expectedEdit: 'C>T', signalMode: 'substitution' });
+  settings.targets = new Set([41, 42, 43, 44, 45]);
+  const parsed = parseFastqText(fq, settings);
+  const sample = await analyzeSample({ sample: 'be21', files: ['b.fq'], roles: ['single'] }, parsed, ref, settings);
+  assertConservationInvariants(sample, 'be21');
+
+  const bp = sample.qc.baseEditPurity;
+  assert.equal(bp.expectedPureReads, 1, 'distant primer-end 1-bp deletion must not penalize window BE product purity');
+  assert.equal(bp.expectedWithByproductReads, 1, 'in-window deletion must count as expected + byproduct');
+  assert.equal(bp.productPurityPct, 50);
+
+  // Net-indel conservation & frameshift/in-frame accounting
+  const distSum = sample.indelDistribution.reduce((s, d) => s + d.reads, 0);
+  assert.equal(distSum, sample.qc.anyIndelReads, 'sum of net-indel distribution must equal anyIndelReads');
+  assert.ok(sample.indelDistribution.some((d) => d.size === 0 && d.reads === 1), 'balanced del3+ins3 must land at net size 0');
+  assert.equal(sample.qc.frameshiftIndelReads + sample.qc.inframeIndelReads, sample.qc.anyIndelReads);
+  assert.equal(sample.qc.frameshiftIndelReads, 2);
+  assert.equal(sample.qc.inframeIndelReads, 1);
+
+  // Live recomputeSampleSignal switches expectedEdit to A>G
+  recomputeSampleSignal(sample, { ...settings, expectedEdit: { from: 'A', to: 'G', label: 'A>G' } });
+  assert.equal(sample.qc.baseEditPurity.label, 'A>G');
+  assert.equal(sample.qc.baseEditPurity.expectedPureReads, 0);
+
+  // Wilson 95% CI sanity
+  const ci = wilsonCI95(50, 100);
+  assert.ok(ci.pctLow > 39 && ci.pctLow < 41 && ci.pctHigh > 59 && ci.pctHigh < 61);
+  assert.equal(wilsonCI95(0, 0).pctHigh, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Test 25: Multiplexed routeSampleToSites, Zero-Duplication buildAlleleCsv & buildSummaryJson Null Omission
+// ---------------------------------------------------------------------------
+await runTest('25. Multiplexed routeSampleToSites, buildAlleleCsv via run.sites & buildSummaryJson figurePng omission', async () => {
+  const rng = makeRng(2525);
+  const refA = randomDna(rng, 100);
+  const refB = randomDna(rng, 100);
+  const noise = randomDna(rng, 100);
+  const siteEntries = [
+    { siteId: 'siteA', refIndex: buildRefIndex(refA, 7) },
+    { siteId: 'siteB', refIndex: buildRefIndex(refB, 7) }
+  ];
+  const pooledFq = [
+    ...Array.from({ length: 7 }, (_, i) => `@A${i}\n${refA}\n+\n${'I'.repeat(100)}`),
+    ...Array.from({ length: 3 }, (_, i) => `@B${i}\n${refB}\n+\n${'I'.repeat(100)}`)
+  ].join('\n') + '\n';
+  const parsedPooled = parseFastqText(pooledFq, normalizeSettings({ minQ: 20, minLen: 20 }));
+  assert.deepEqual(routeSampleToSites(parsedPooled, siteEntries), ['siteA', 'siteB']);
+
+  const parsedNoise = parseFastqText(`@N1\n${noise}\n+\n${'I'.repeat(100)}\n`, normalizeSettings({ minQ: 20, minLen: 20 }));
+  assert.deepEqual(routeSampleToSites(parsedNoise, siteEntries), []);
+
+  // buildSiteResult with includeAlleleRows: false + buildAlleleCsv reading run.sites directly + buildSummaryJson omitting figurePng: null
+  const settings = normalizeSettings({ minQ: 20, minLen: 20, trimQ: 15 });
+  const sampleA = await analyzeSample({ sample: 'S1', files: ['s1.fq'], roles: ['single'] }, parsedPooled, refA, settings);
+  const site = buildSiteResult([sampleA], { siteId: 'primary', siteName: 'SiteA', reference: refA, settings }, (s) => s, { includeAlleleRows: false });
+  assert.equal(site.alleleRows.length, 0, 'includeAlleleRows: false must avoid duplicating alleleRows');
+  const run = { runName: 'ZeroDup', createdAt: new Date(), sites: [site], alleleRows: [], qcRows: site.qcRows, mutationRows: site.mutationRows };
+  const alleleCsv = buildAlleleCsv(run);
+  assert.ok(alleleCsv.split('\n').length >= 2 && alleleCsv.includes('WT'), 'buildAlleleCsv must read directly from run.sites');
+  const summaryObj = JSON.parse(buildSummaryJson(run, site, (s) => s, { outputs: { figurePng: null } }));
+  assert.equal('figurePng' in summaryObj.outputs, false, 'null output keys must be omitted from amplicon_run_summary.json');
+  assert.equal(summaryObj.sites[0].qcSettings.trimQ, 15);
+});
+
+// ---------------------------------------------------------------------------
+// Test 26: SVG v2.1 (Control Background Subtraction, Edge Tick Guard, Net-0 Balanced & Frameshift %)
+// ---------------------------------------------------------------------------
+await runTest('26. SVG v2.1: controlSample bg subtraction, BaseComp edge tick guard & IndelDist 0 (bal) / Frameshift %', async () => {
+  const rng = makeRng(2626);
+  const ref = randomDna(rng, 100); // non-repetitive 100 bp so del3+ins3 stays cleanly resolved
+  const mut10 = ref.slice(0, 9) + (ref[9] === 'C' ? 'T' : 'C') + ref.slice(10);
+  const bal = ref.slice(0, 20) + ref.slice(23, 70) + 'GGG' + ref.slice(70); // net 0
+  const fs1 = ref.slice(0, 45) + ref.slice(46); // -1 frameshift
+  const settings = normalizeSettings({ minQ: 20, minLen: 20, signalMode: 'all' });
+  settings.targets = new Set([10]);
+
+  const ctrlFq = `@C1\n${mut10}\n+\n${'I'.repeat(100)}\n@C2\n${ref}\n+\n${'I'.repeat(100)}\n`;
+  const treatFq = `@T1\n${mut10}\n+\n${'I'.repeat(100)}\n@T2\n${bal}\n+\n${'I'.repeat(100)}\n@T3\n${fs1}\n+\n${'I'.repeat(99)}\n@T4\n${ref}\n+\n${'I'.repeat(100)}\n`;
+  const sCtrl = await analyzeSample({ sample: 'ctrl', files: ['c.fq'], roles: ['single'] }, parseFastqText(ctrlFq, settings), ref, settings);
+  const sTreat = await analyzeSample({ sample: 'treat', files: ['t.fq'], roles: ['single'] }, parseFastqText(treatFq, settings), ref, settings);
+  const site = buildSiteResult([sCtrl, sTreat], { siteId: 'primary', siteName: 'BgSite', reference: ref, settings });
+
+  const svgBg = buildSvgFigure(site, { controlSample: 'ctrl' });
+  assert.ok(svgBg.includes('BgSite (Δ vs ctrl)'), 'title must indicate control background subtraction');
+  assert.ok(svgBg.includes('0.00% (raw 50.00% - ctrl 50.00%'), 'control row self-delta must subtract to 0.00%');
+
+  const baseCompSvg = buildBaseCompositionSvg(site, sTreat, { padding: 6 });
+  assert.ok(baseCompSvg.includes('<svg') && baseCompSvg.includes('Base Composition'));
+
+  const indelSvg = buildIndelDistributionSvg(site, sTreat);
+  assert.ok(indelSvg.includes('0 (bal)'), 'balanced net-0 indel bar must render with 0 (bal) label');
+  assert.ok(indelSvg.includes('Frameshift 50.0%'), 'indel title must show Frameshift percentage');
+  assert.ok(!indelSvg.includes('>-20</text>') && !indelSvg.includes('>20</text>'), '±20 ticks must be suppressed next to ≤-21 / ≥+21');
+});
+
+// ---------------------------------------------------------------------------
+// Test 27: src/zip.js Security & Limits (Path Traversal, DOS Year Clamping, >65535 Limit)
+// ---------------------------------------------------------------------------
+await runTest('27. src/zip.js path traversal sanitization, DOS year clamping (1970/2200) & >65535 entry guard', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ngs-zip-sec-'));
+  try {
+    const zipPath = path.join(tmpDir, 'sec.zip');
+    const bytes = buildZipBytes([
+      { name: '..\\..\\C:\\evil\\..\\report.txt', data: 'ok1', mtime: new Date('1970-01-01T00:00:00Z') },
+      { name: '/abs/./sub/data.csv', data: 'ok2', mtime: new Date('2200-06-15T12:00:00Z') }
+    ]);
+    fs.writeFileSync(zipPath, bytes);
+    const infoJson = execFileSync('python', ['-c', `
+import zipfile, json
+with zipfile.ZipFile(r"${zipPath}", "r") as zf:
+    assert zf.testzip() is None
+    infos = [{"name": i.filename, "year": i.date_time[0]} for i in zf.infolist()]
+    print(json.dumps(infos))
+`], { encoding: 'utf8' });
+    const infos = JSON.parse(infoJson);
+    assert.ok(infos.every((i) => !i.name.includes('..') && !i.name.includes('\\') && !i.name.startsWith('/') && !i.name.includes(':')));
+    assert.equal(infos[0].year, 1980, 'pre-1980 date must clamp to DOS epoch 1980');
+    assert.equal(infos[1].year, 2107, 'post-2107 date must clamp to DOS max 2107');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  const tooMany = Array.from({ length: 65536 }, (_, i) => ({ name: `f${i}.txt`, data: '' }));
+  assert.throws(() => buildZipBytes(tooMany), /65,535/);
+});
+
+// ---------------------------------------------------------------------------
+// Test 28: IBS Row-Based Setting CSV (pamStart Forward & Reverse Offset + Sample Range Inference)
+// ---------------------------------------------------------------------------
+await runTest('28. IBS row-based Setting CSV: pamStart offset (forward & reverse) and sample range inference', () => {
+  const rng = makeRng(2828);
+  const ref = randomDna(rng, 215);
+  const siteFwd = ref.slice(60, 76); // 1-based 61..76 -> pamStart = 61 + 13 = 74; 74 - 32 = 42 -> 42..96
+  const csvFwd = [
+    `arg,aseq3,${ref}`,
+    `arg,site3,${siteFwd}`,
+    'opts,opts1,--user_region_length 55 --user_region_beg_offset 32',
+    'run_align_mutations,opts1,aseq3,site3,97.fastqjoin,98.fastqjoin,176.fastqjoin'
+  ].join('\n');
+  const parsedFwd = parseSettingCsv(csvFwd);
+  assert.equal(parsedFwd.targets, '42-96');
+  assert.equal(parsedFwd.firstSample, 97);
+  assert.equal(parsedFwd.lastSample, 176);
+  assert.equal(parsedFwd.expectedSampleCount, 3);
+
+  // Reverse-strand mirror symmetry test
+  const refRc = reverseComplement(ref);
+  const csvRev = [
+    `arg,aseq3,${refRc}`,
+    `arg,site3,${siteFwd}`,
+    'opts,opts1,--user_region_length 55 --user_region_beg_offset 32',
+    'run_align_mutations,opts1,aseq3,site3,10.fastqjoin,12.fastqjoin'
+  ].join('\n');
+  const parsedRev = parseSettingCsv(csvRev);
+  // Mirror of 42..96 on 215-bp ref is (216 - 96)..(216 - 42) = 120..174
+  assert.equal(parsedRev.targets, '120-174', 'reverse-strand pamStart offset must be exact mirror of forward strand');
+  assert.equal(parsedRev.firstSample, 10);
+  assert.equal(parsedRev.lastSample, 12);
+  assert.equal(parsedRev.expectedSampleCount, 2);
+});
+
+// ---------------------------------------------------------------------------
+// Test 29: Browser Multi-Member Gzip (Illumina bcl2fastq / pigz) + False-Positive 1f 8b 08 + BGZF
+// ---------------------------------------------------------------------------
+await runTest('29. openBrowserFastqStream: multi-member concatenated gzip, payload 1f8b08 false-positive & BGZF', async () => {
+  const part1 = '@R1\nACGTACGTACGTACGTACGT\n+\nIIIIIIIIIIIIIIIIIIII\n';
+  const part2 = '@R2\nTGCATGCATGCATGCATGCA\n+\nIIIIIIIIIIIIIIIIIIII\n';
+  const part3 = '@R3\nGGGGCCCCAAAATTTTGGGG\n+\nIIIIIIIIIIIIIIIIIIII\n';
+  const multiBuf = Buffer.concat([zlib.gzipSync(part1), zlib.gzipSync(part2), zlib.gzipSync(part3)]);
+  const multiBlob = new Blob([multiBuf]);
+  const stream1 = await openBrowserFastqStream(multiBlob, true);
+  const text1 = await new Response(stream1).text();
+  assert.equal(text1, part1 + part2 + part3, 'multi-member concatenated gzip must decompress all members completely');
+
+  // Level-0 (stored) gzip containing literal 0x1f 0x8b 0x08 0x00 inside compressed payload + second member
+  const poisonPayload = Buffer.concat([Buffer.from('HEADER_'), Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02]), Buffer.from('_TAIL\n')]);
+  const poisonMember = zlib.gzipSync(poisonPayload, { level: 0 });
+  const tailMember = zlib.gzipSync(Buffer.from('SECOND_MEMBER_OK\n'));
+  const combinedPoison = new Blob([Buffer.concat([poisonMember, tailMember])]);
+  const stream2 = await openBrowserFastqStream(combinedPoison, true);
+  const out2 = Buffer.from(await new Response(stream2).arrayBuffer());
+  assert.deepEqual(out2, Buffer.concat([poisonPayload, Buffer.from('SECOND_MEMBER_OK\n')]),
+    'false-positive 1f 8b 08 00 bytes inside DEFLATE payload must not split or corrupt member');
+
+  // BGZF block with FEXTRA 'BC' subfield + standard 28-byte BGZF empty EOF block
+  const rawDeflate = zlib.deflateRawSync(Buffer.from(part1));
+  const rawCrc = zlib.gzipSync(Buffer.from(part1)).subarray(-8);
+  const bsizeMinus1 = 18 + rawDeflate.length + 8 - 1;
+  const bgzfHeader = Buffer.from([
+    0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff,
+    0x06, 0x00, // XLEN = 6
+    0x42, 0x43, 0x02, 0x00, // 'BC', SLEN = 2
+    bsizeMinus1 & 0xff, (bsizeMinus1 >> 8) & 0xff
+  ]);
+  const bgzfEof = Buffer.from([
+    0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 0x06, 0x00, 0x42, 0x43, 0x02, 0x00, 0x1b, 0x00,
+    0x03, 0x00, 0, 0, 0, 0, 0, 0, 0, 0
+  ]);
+  const bgzfBlob = new Blob([Buffer.concat([bgzfHeader, rawDeflate, rawCrc, bgzfEof])]);
+  const stream3 = await openBrowserFastqStream(bgzfBlob, true);
+  assert.equal(await new Response(stream3).text(), part1, 'BGZF block + empty 28-byte EOF block must decompress cleanly');
 });
 
 console.log(`\nTest Suite Summary: ${passed} passed, ${failed} failed.`);

@@ -6,6 +6,7 @@ import {
   formatInt,
   formatPct,
   normalizeSettings,
+  openBrowserFastqStream,
   parseFileGroupWithStreamOpener,
   parseSampleRangeValues,
   releaseDpBuffers,
@@ -20,14 +21,7 @@ function yieldToEventLoop() {
 }
 
 function openBrowserStream(file) {
-  const baseStream = file.stream();
-  if (/\.gz$/i.test(baseNameOf(file))) {
-    if (typeof DecompressionStream === 'undefined') {
-      throw new Error('This browser cannot decompress gzip FASTQ files. Please use uncompressed .fastq files.');
-    }
-    return baseStream.pipeThrough(new DecompressionStream('gzip'));
-  }
-  return baseStream;
+  return openBrowserFastqStream(file);
 }
 
 function normalizeSiteConfig(raw) {
@@ -209,7 +203,7 @@ self.onmessage = async (event) => {
       await yieldToEventLoop();
     }
 
-    const siteResults = siteConfigs.map((sc) => buildSiteResult(samplesBySite.get(sc.siteId), sc));
+    const siteResults = siteConfigs.map((sc) => buildSiteResult(samplesBySite.get(sc.siteId), sc, undefined, { includeAlleleRows: false }));
     const elapsedMs = Math.round(performance.now() - startTime);
     self.postMessage({
       type: 'done',

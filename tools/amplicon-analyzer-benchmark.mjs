@@ -397,7 +397,7 @@ async function main() {
   fs.writeFileSync(
     path.join(resultDir, 'amplicon_run_summary.json'),
     buildSummaryJson(run, displayedSite, (s) => s, {
-      outputs: { figureSvgs: multiSvgNames.length ? multiSvgNames : ['amplicon_mutation_heatmap.svg'] }
+      outputs: { figureSvgs: multiSvgNames.length ? multiSvgNames : ['amplicon_mutation_heatmap.svg'], figurePng: null }
     })
   );
 

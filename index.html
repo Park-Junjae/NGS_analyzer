@@ -615,7 +615,7 @@
       <div class="brand">
         <div class="mark">AA</div>
         <div>
-          <h1>Amplicon Analyzer <small style="font-weight:700;color:var(--accent)">v2</small></h1>
+          <h1>Amplicon Analyzer <small style="font-weight:700;color:var(--accent)">v2.1</small></h1>
           <p>Gotoh affine-gap alignment, dovetail PE merging, Prime read-level calling &amp; local browser worker</p>
         </div>
       </div>
@@ -769,12 +769,22 @@
           </div>
           <div class="inline-grid">
             <div class="field">
+              <label for="trimQ">3&prime; Mott trim Q</label>
+              <input id="trimQ" type="number" min="0" max="40" step="1" value="0" title="0 = off; trims 3' low-quality tails before QC">
+            </div>
+            <div class="field">
               <label for="minLen">Min read length</label>
               <input id="minLen" type="number" min="1" step="1" value="30">
             </div>
+          </div>
+          <div class="inline-grid">
             <div class="field">
               <label for="readLimit">Read limit / sample</label>
               <input id="readLimit" type="number" min="0" step="100" placeholder="All reads">
+            </div>
+            <div class="field">
+              <label for="expectedSampleCount">Expected sample count</label>
+              <input id="expectedSampleCount" type="number" min="1" step="1" placeholder="Optional">
             </div>
           </div>
           <div class="inline-grid">
@@ -784,7 +794,7 @@
             </div>
             <div class="field">
               <label for="minCoverage">Min ref coverage (%)</label>
-              <input id="minCoverage" type="number" min="0" max="100" step="1" value="25" title="Rejects short primer dimers">
+              <input id="minCoverage" type="number" min="0" max="100" step="1" value="70" title="Rejects short primer dimers and truncated misprimed PCR artifacts (default 70%; internal deletions count as covered)">
             </div>
           </div>
           <div class="inline-grid">
@@ -796,10 +806,6 @@
               <label for="sampleEnd">Last sample #</label>
               <input id="sampleEnd" type="number" min="0" step="1" placeholder="All">
             </div>
-          </div>
-          <div class="field">
-            <label for="expectedSampleCount">Expected sample count</label>
-            <input id="expectedSampleCount" type="number" min="1" step="1" placeholder="Optional">
           </div>
           <div class="field">
             <label for="signalMode">Edit signal shown in heatmap</label>
@@ -816,13 +822,17 @@
             <select id="expectedEdit">
               <option value="">None / not specified</option>
               <option value="C>T">C&gt;T cytosine base edit</option>
-              <option value="G>A">G&gt;A cytosine base edit, opposite strand</option>
+              <option value="G>A">G&gt;A cytosine base edit (opposite strand)</option>
               <option value="A>G">A&gt;G adenine base edit</option>
-              <option value="T>C">T&gt;C adenine base edit, opposite strand</option>
+              <option value="T>C">T&gt;C adenine base edit (opposite strand)</option>
               <option value="C>G">C&gt;G transversion</option>
+              <option value="G>C">G&gt;C transversion (opposite strand)</option>
               <option value="C>A">C&gt;A transversion</option>
+              <option value="G>T">G&gt;T transversion (opposite strand)</option>
               <option value="A>C">A&gt;C transversion</option>
+              <option value="T>G">T&gt;G transversion (opposite strand)</option>
               <option value="A>T">A&gt;T transversion</option>
+              <option value="T>A">T&gt;A transversion (opposite strand)</option>
             </select>
           </div>
           <label class="check-field"><input id="dropN" type="checkbox" checked> Exclude raw reads containing N bases</label>
@@ -915,6 +925,9 @@
                   <option value="0">Scale: Auto</option>
                   <option value="20">Scale: 20%</option>
                   <option value="100">Scale: 100%</option>
+                </select>
+                <select id="controlSelect" class="toolbar-select" title="Subtract negative control background (%)">
+                  <option value="">Bg: Raw</option>
                 </select>
                 <button class="btn sm" id="zoomOutBtn" type="button">-</button>
                 <span class="zoom-readout" id="zoomLabel">100%</span>

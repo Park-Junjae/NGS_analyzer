@@ -31,8 +31,9 @@ function toUint8Array(data) {
 }
 
 function dosDateTime(dateInput) {
-  const d = dateInput instanceof Date ? dateInput : new Date(dateInput || Date.now());
-  const year = Math.max(1980, d.getFullYear()) - 1980;
+  let d = dateInput instanceof Date ? dateInput : new Date(dateInput || Date.now());
+  if (Number.isNaN(d.getTime())) d = new Date();
+  const year = Math.max(0, Math.min(127, d.getFullYear() - 1980));
   const month = d.getMonth() + 1;
   const day = d.getDate();
   const hours = d.getHours();
@@ -44,7 +45,14 @@ function dosDateTime(dateInput) {
 }
 
 function uniqueZipEntryName(name, usedNames) {
-  const clean = String(name).replace(/^\/+/, '') || 'file';
+  const normalized = String(name || '')
+    .replace(/\\/g, '/')
+    .replace(/^[A-Za-z]:/, '')
+    .split('/')
+    .filter((seg) => seg && seg !== '.' && seg !== '..' && !/^[A-Za-z]:$/.test(seg))
+    .map((seg) => seg.replace(/:/g, '_'))
+    .join('/');
+  const clean = normalized || 'file';
   if (!usedNames.has(clean)) {
     usedNames.add(clean);
     return clean;
@@ -75,12 +83,16 @@ export function buildZipBytes(entries, now = new Date()) {
   let offset = 0;
 
   const normalizedEntries = (entries || []).filter((entry) => entry && entry.name);
+  if (normalizedEntries.length > 0xffff) {
+    throw new Error(`ZIP archive entry count (${normalizedEntries.length}) exceeds classic ZIP limit (65,535).`);
+  }
   for (const entry of normalizedEntries) {
     const cleanName = uniqueZipEntryName(entry.name, usedNames);
     const nameBytes = textEncoder.encode(cleanName);
     const dataBytes = toUint8Array(entry.data);
     const crc = crc32(dataBytes);
     const size = dataBytes.length;
+    const entryTs = (entry.date || entry.mtime) ? dosDateTime(entry.date || entry.mtime) : { time, date };
 
     // Local file header (30 bytes + filename)
     const localHeader = new Uint8Array(30 + nameBytes.length);
@@ -89,8 +101,8 @@ export function buildZipBytes(entries, now = new Date()) {
     lv.setUint16(4, 20, true); // version needed: 2.0
     lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
     lv.setUint16(8, 0, true); // compression: 0 = STORE
-    lv.setUint16(10, time, true);
-    lv.setUint16(12, date, true);
+    lv.setUint16(10, entryTs.time, true);
+    lv.setUint16(12, entryTs.date, true);
     lv.setUint32(14, crc, true);
     lv.setUint32(18, size, true);
     lv.setUint32(22, size, true);
@@ -108,8 +120,8 @@ export function buildZipBytes(entries, now = new Date()) {
     cv.setUint16(6, 20, true); // version needed
     cv.setUint16(8, 0x0800, true); // UTF-8 filename flag
     cv.setUint16(10, 0, true); // STORE
-    cv.setUint16(12, time, true);
-    cv.setUint16(14, date, true);
+    cv.setUint16(12, entryTs.time, true);
+    cv.setUint16(14, entryTs.date, true);
     cv.setUint32(16, crc, true);
     cv.setUint32(20, size, true);
     cv.setUint32(24, size, true);
@@ -124,6 +136,9 @@ export function buildZipBytes(entries, now = new Date()) {
 
     centralChunks.push(centralHeader);
     offset += localHeader.length + dataBytes.length;
+    if (offset > 0xffffffff) {
+      throw new Error('ZIP archive size exceeds 4 GB classic ZIP limit.');
+    }
   }
 
   const centralOffset = offset;
@@ -142,6 +157,9 @@ export function buildZipBytes(entries, now = new Date()) {
   ev.setUint16(20, 0, true);
 
   const totalLength = centralOffset + centralSize + endRecord.length;
+  if (totalLength > 0xffffffff) {
+    throw new Error('ZIP archive total length exceeds 4 GB classic ZIP limit.');
+  }
   const output = new Uint8Array(totalLength);
   let cursor = 0;
   for (const chunk of localChunks) {

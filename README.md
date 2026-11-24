@@ -1,4 +1,4 @@
-# Amplicon Analyzer (v2.0)
+# Amplicon Analyzer (v2.1)
 
 Amplicon Analyzer is a zero-dependency, 100% client-side static web application and Node.js CLI for amplicon NGS FASTQ QC, paired-end overlap consensus joining, Gotoh affine-gap alignment, Base Editing / TALED / Prime Editing mutation calling, and publication-ready figure export.
 
@@ -8,15 +8,15 @@ Open the live web app:
 https://park-junjae.github.io/NGS_analyzer/
 ```
 
-## Key Features (v2.0)
+## Key Features (v2.1)
 
 - **Single-source core engine (`src/core.js`)**: Identical bioinformatics algorithms shared across the browser UI, Web Worker (`src/worker.js`), and Node.js CLI (`tools/amplicon-analyzer-benchmark.mjs`) — zero build step, zero browser/CLI drift.
-- **Gotoh affine-gap semi-global alignment + canonical left-alignment**: Affine gap scoring (`match +2`, `mismatch -2`, `gapOpen -6`, `gapExtend -1`) with k-mer orientation pre-check, automatic unbanded fallback, canonical homopolymer/repeat indel left-alignment, insertion-aware identity, and minimum reference coverage gating (`minCoverage`) to reject primer-dimer noise.
-- **Dovetail paired-end overlap merging**: Handles both standard overlaps (`offset >= 0`) and short-amplicon read-through dovetails (`offset < 0`) with adapter overhang trimming, lockstep O(1)-memory streaming pairing, and Bayesian Phred consensus scoring.
-- **Smart replicate-safe filename grouping**: Distinguishes explicit `R1`/`R2` pairs from single-end biological replicates (`WT_1`, `WT_2`, `WT_3`) and ignores 6–8 digit dates or gene names (`261124_ND1_05`) when extracting sample numbers.
-- **Per-base quality masking & N-base exclusion**: Optional `minBaseQ` masks low-quality single bases to `N`, and `N` bases are excluded from mutation counts and per-position denominators.
-- **Prime Editing event-level & read-level quantification**: Multi-base insertions (`52insATG`, `52insAA`) and deletions (`del61-63`) are scored as canonical events (guaranteeing `<= 100%` per-position rates) alongside mutually exclusive read-level classification (`Pure Intended PE`, `Intended + Unwanted`, `Partial Intended`, `Unwanted Indel/Sub`, `Unedited WT`).
-- **Interactive workflow & one-click exports**: Web Worker streaming gzip parser, interactive clickable reference sequence ruler, live re-filtering without re-alignment, window-cropped heatmaps with clickable cell inspector, live aligned Allele Report SVG preview, Base Composition & Indel Length Distribution charts, Excel/Prism TSV clipboard copy, batch sample renaming, `localStorage` presets, and one-click **`Download All (.zip)`**.
+- **Gotoh affine-gap semi-global alignment + canonical left-alignment**: Affine gap scoring (`match +2`, `mismatch -2`, `gapOpen -6`, `gapExtend -1`) with k-mer orientation pre-check, 9-mer off-target fast-reject (~3x speedup on multiplexed MiSeq runs), automatic unbanded fallback on local error clusters, canonical homopolymer/repeat indel left-alignment, **gap-compressed identity**, and **70% default non-N reference coverage** (`minCoverage`) to reject primer dimers and truncated misprimed PCR artifacts while keeping genuine internal deletions.
+- **Hardened FASTQ & Edgar–Flyvbjerg (2015) Bayesian paired-end consensus**: Supports **Illumina multi-member concatenated `.fastq.gz` & BGZF** natively in Chrome/Edge/Safari/Firefox (`openBrowserFastqStream`, solving Chromium's `DecompressionStream` single-member limit), UTF-8 BOM, wrapped multi-line records, Phred+64 auto-detection/conversion, optional **3' Mott quality trimming (`trimQ`)**, exact 1-to-1 per-lane R1/R2 pairing (`pairMateKey`), BGI/Cutadapt `_[12]`/`-[12]` ID suffixes, dovetail read-through adapter trimming (`offset <= 0`), narrow banded `±3` overlap indel rescue, and max-entropy clamped Bayesian Phred consensus with equal-Q tie-`N` protection.
+- **Smart replicate-safe filename grouping & MAUND / IBS compatibility**: Distinguishes explicit `R1`/`R2` pairs from single-end biological replicates (`WT_1`, `WT_2`, `WT_3`), recognizes `.extendedFrags`/`.assembled`/`.fastqjoin` joined files, imports IBS/MAUND row-based `run_align_mutations` Setting CSVs (exact `pamStart`-anchored `--user_region_beg_offset` on forward/reverse strands + automatic sample range inference), and exports legacy `summary.mutations.csv` & `summary.nonX_per_pos.mutations.csv`.
+- **Base Editing Read-Level Product Purity & Wilson 95% CI**: Supports all 12 expected substitution types (`C>T`, `G>A`, `A>G`, `T>C`, plus all transversions), computes target-window read-level product purity (immune to distant primer-oligo 1-bp deletions), and reports **Wilson 95% confidence intervals** in the Cell Inspector, Overview, and Markdown/HTML reports.
+- **Prime Editing event-level & read-level quantification**: Supports `delins`, MNPs, `61_63del`, reference-base mismatch warnings, composite multi-edit canonicalization, and mutually exclusive read-level outcomes (`Pure Intended PE`, `Intended + Unwanted`, `Partial Clean`, `Partial + Unwanted`, `Unwanted Only`, `Unedited WT`, plus `Uncovered` exclusion from `evaluableReads`).
+- **Interactive workflow & publication-ready figure export**: Web Worker streaming gzip parser, interactive clickable reference sequence ruler, live per-site re-filtering without re-alignment, **control background subtraction (`Bg: -<control>`)** on full/window-cropped heatmaps with clickable cell inspector, live aligned Allele Report SVG, stacked Base Composition chart, signed Net-Indel Length Distribution (with `0 (bal)` & Frameshift %), Excel/Prism TSV clipboard copy, batch sample renaming, `localStorage` presets, and one-click **`Download All (.zip)`**.
 
 ## Basic Use
 
@@ -34,8 +34,8 @@ https://park-junjae.github.io/NGS_analyzer/
 | --- | --- |
 | `.fastq`, `.fq` | Plain FASTQ |
 | `.fastq.gz`, `.fq.gz` | Gzip-compressed FASTQ (stream-decompressed in browser) |
-| `.fastjoin`, `.fastqjoin`, `.fqjoin`, `.join`, `.txt`, `.txt.gz` | Joined FASTQ-style text (including gzip) |
-| Setting CSV | Optional single-site or multi-site run configuration (`cas` 3'/5' PAM, `tale` padding, `prime`, `signal_mode`, per-site ranges) |
+| `.fastjoin`, `.fastqjoin`, `.fqjoin`, `.join`, `.extendedFrags.fastq(.gz)`, `.assembled.fastq(.gz)`, `.txt`, `.txt.gz` | Pre-joined FASTQ-style files (including gzip; takes precedence over raw R1/R2 for same sample) |
+| Setting CSV | Modern single/multi-site CSV or legacy IBS/MAUND `run_align_mutations` Setting CSV (`pamStart`-anchored `--user_region_beg_offset`, automatic sample range) |
 
 ## Outputs
 
@@ -59,7 +59,7 @@ https://park-junjae.github.io/NGS_analyzer/
 
 ## Validation & Automated Testing
 
-Run the comprehensive ground-truth & independent Gotoh DP oracle fuzz test suite:
+Run the comprehensive 30-test ground-truth, security, & independent Gotoh DP oracle fuzz test suite:
 
 ```text
 node tools/test-suite.mjs

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Amplicon Analyzer v2.0 User Guide</title>
+  <title>Amplicon Analyzer v2.1 User Guide</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230f6f8f'/%3E%3Ctext x='32' y='41' text-anchor='middle' font-family='Arial,sans-serif' font-weight='900' font-size='28' fill='%23ffffff'%3EAA%3C/text%3E%3C/svg%3E">
   <style>
     :root {
@@ -93,13 +93,13 @@
 <body>
   <div class="topbar">
     <div class="topbar-inner">
-      <a href="../index.html">Amplicon Analyzer v2.0</a>
+      <a href="../index.html">Amplicon Analyzer v2.1</a>
       <a class="button" href="../index.html">Open Analyzer</a>
     </div>
   </div>
   <main>
-    <h1>Amplicon Analyzer v2.0 User Guide</h1>
-    <p class="lead">Browser-based &amp; CLI amplicon sequencing pipeline with Gotoh affine-gap alignment, dovetail paired-end merging, Prime read-level quantification, interactive visualizations, and one-click ZIP export.</p>
+    <h1>Amplicon Analyzer v2.1 User Guide</h1>
+    <p class="lead">Browser-based &amp; CLI amplicon sequencing pipeline with Gotoh affine-gap alignment, Edgar–Flyvbjerg Bayesian paired-end merging, Base Editing product purity, Prime read-level quantification, control background subtraction, and one-click ZIP export.</p>
 
     <section class="panel">
       <h2>Quick Start</h2>
@@ -116,21 +116,22 @@
     <section class="panel">
       <h2>Reliability, QC Gates &amp; Alignment Accuracy</h2>
       <ul>
-        <li><strong>Smart replicate-safe R1/R2 grouping</strong>: Explicit <code>R1</code>/<code>R2</code> markers are paired cleanly, while numbered biological replicates (e.g. <code>WT_1.fastq.gz</code>, <code>WT_2.fastq.gz</code>, <code>WT_3.fastq.gz</code>) stay separate single-end samples. Uncheck <em>Auto-pair R1/R2 files</em> to force single-end mode for all files.</li>
-        <li><strong>Dovetail paired-end consensus</strong>: Handles both standard overlaps (<code>offset &gt;= 0</code>) and read-through dovetails (<code>offset &lt; 0</code>) with automatic adapter overhang trimming and Bayesian Phred consensus scoring.</li>
-        <li><strong>Gotoh affine-gap semi-global DP + left-alignment</strong>: Scores gaps with <code>match=+2</code>, <code>mismatch=-2</code>, <code>gapOpen=-6</code>, <code>gapExtend=-1</code>, normalizes repeat/homopolymer indels to their leftmost coordinate, and automatically falls back from banded DP to full DP whenever a read approaches band limits.</li>
-        <li><strong>Minimum base Q masking &amp; N exclusion</strong>: Set <em>Min base Q mask</em> (e.g. 20 or 30) to mask low-quality individual bases to <code>N</code>. Masked and raw <code>N</code> bases are excluded from mutation calls and from that position's valid denominator.</li>
-        <li><strong>Primer-dimer rejection</strong>: <em>Min ref coverage (%)</em> (default 25%) prevents short primer dimers or truncated fragments from inflating identity metrics.</li>
+        <li><strong>Smart replicate-safe &amp; lane-exact R1/R2 grouping</strong>: Explicit <code>R1</code>/<code>R2</code> markers are paired 1-to-1 per lane (<code>L001</code>–<code>L004</code>) with orphan lane isolation, while numbered biological replicates (e.g. <code>WT_1.fastq.gz</code>, <code>WT_2.fastq.gz</code>, <code>WT_3.fastq.gz</code>) stay separate single-end samples. Uncheck <em>Auto-pair R1/R2 files</em> to force single-end mode.</li>
+        <li><strong>Edgar–Flyvbjerg (2015) Bayesian paired-end consensus &amp; multi-member GZIP/BGZF</strong>: Natively streams multi-member concatenated Illumina <code>.fastq.gz</code> &amp; BGZF files in Chrome/Edge/Safari/Firefox, handles standard overlaps (<code>offset &gt;= 0</code>) and read-through dovetails (<code>offset &lt;= 0</code>) with adapter overhang trimming, narrow banded <code>±3</code> overlap indel rescue, Phred+64 auto-detection, and max-entropy clamped Bayesian Phred consensus (equal-Q ties emit <code>N</code> at Q2 without dropping clean pairs).</li>
+        <li><strong>Gotoh affine-gap semi-global DP + left-alignment</strong>: Scores gaps with <code>match=+2</code>, <code>mismatch=-2</code>, <code>gapOpen=-6</code>, <code>gapExtend=-1</code>, normalizes repeat/homopolymer indels to their leftmost coordinate, uses <strong>gap-compressed identity</strong> (rescuing large genuine deletions), skips unrelated multiplexed reads via 9-mer pre-filtering, and automatically falls back from banded DP to full DP on local error clusters.</li>
+        <li><strong>3' Mott trimming, per-base Q masking &amp; N exclusion</strong>: Optional <em>3' Mott trim Q</em> trims low-quality 3' tails; <em>Min base Q mask</em> masks individual low-Q bases to <code>N</code>, which are excluded from mutation calls and position denominators.</li>
+        <li><strong>Primer-dimer &amp; misprimed artifact rejection</strong>: <em>Min ref coverage (%)</em> (default <strong>70%</strong>, non-N bases + internal deletions) rejects short primer dimers and truncated misprimed PCR artifacts while preserving large internal deletions.</li>
+        <li><strong>Wilson 95% CI, Base Editing Product Purity &amp; Background Subtraction</strong>: Cell Inspector and Overview tables report Wilson 95% confidence bounds and window-scoped Base Editing read-level product purity across all 12 substitutions. Use the heatmap toolbar's <code>Bg:</code> dropdown to subtract a control sample baseline live.</li>
         <li><strong>Reliability guardrails</strong>: Automated alerts highlight active read limits, low aligned depth, high alignment-failure rates (&gt;10%), or low PE merge rates (&lt;70%).</li>
       </ul>
     </section>
 
     <section class="panel">
       <h2>Prime Editing Event-Level &amp; Read-Level Calling</h2>
-      <p>Define intended edits using either a full <code>prime_edited_amplicon_sequence</code> (forward or reverse strand) or compact edit tokens (e.g. <code>C45T</code>, <code>52insATG</code>, <code>del61-63</code>).</p>
+      <p>Define intended edits using either a full <code>prime_edited_amplicon_sequence</code> (forward or reverse strand) or compact edit tokens (e.g. <code>C45T</code>, <code>52insATG</code>, <code>del61-63</code>, <code>61_63del</code>, <code>20_22delinsGGG</code>).</p>
       <ul>
-        <li>Multi-base insertions and deletions are tracked as single canonical events (per-position rates never exceed 100%).</li>
-        <li>When intended edits are configured, the Overview tab and <code>sample_summary.csv</code> report mutually exclusive read-level outcomes summing to 100% of aligned reads: <strong>Pure Intended PE</strong>, <strong>Intended + Unwanted</strong>, <strong>Partial Intended</strong>, <strong>Unwanted Only</strong>, and <strong>Unedited WT</strong>.</li>
+        <li>Multi-base insertions, deletions, MNPs, and <code>delins</code> are canonicalized into single events (per-position rates never exceed 100%) with automatic reference-base mismatch warnings.</li>
+        <li>When intended edits are configured, the Overview tab and <code>sample_summary.csv</code> report mutually exclusive read-level outcomes across evaluable reads covering all intended loci: <strong>Pure Intended PE</strong>, <strong>Intended + Unwanted</strong>, <strong>Partial (Clean)</strong>, <strong>Partial + Unwanted</strong>, <strong>Unwanted Only</strong>, and <strong>Unedited WT</strong>, with truncated reads tracked separately as <strong>Uncovered</strong>.</li>
       </ul>
     </section>
 
