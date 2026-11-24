@@ -1,54 +1,44 @@
 # CRISPResso2 EMX1 Base Editor Public FASTQ Benchmark
 
-- Created: 2026-06-17T01:21:41.061Z
-- Dataset: CRISPResso2 base-editor example
-- Source: https://docs.crispresso.com/latest/core/examples.html
-- FASTQ: https://crispresso.com/static/demo/base_editor.fastq.gz
-- Reference length: 238 bp
-- Samples: 1
-- QC-passed reads: 25000
-- Alignment-passed reads: 24976
+- Engine version: Amplicon Analyzer v2.0.0
+- Created: 2026-11-24 20:59:45
+- Sites: 1
+- Sample-site analyses: 1
+- QC-passed reads across site analyses: 25000
+- Alignment-passed reads across site analyses: 24971
 - Edit signal shown in heatmap: Base substitution (%)
-- Target source: Cas forward spacer match - PAM matched - spacer window 4-13
-- Target positions: 135, 136, 137, 138, 139, 140, 141, 142, 143, 144
+- Displayed site at export: Primary site
+- Sample number filter: all samples
+- Minimum mean Q: 20
+- Minimum base Q masking: off
+- Minimum read length: 30 bp
+- Read limit per sample: 25,000 reads/sample
 - Minimum alignment identity: 80.0%
-- Max edit percentage: 27.709%
+- Minimum alignment coverage: 25.0%
+- Gotoh alignment scoring: match=+2, mismatch=-2, gapOpen=-6, gapExtend=-1
+- Max edit percentage: 27.716%
 
-## QC Summary
+## Site Summary
 
-| sample | QC-passed reads | alignment-passed reads | low-identity excluded | joined pairs | unjoined pairs | unique allele sequences | mean Q | mean identity | max per-base edit % | warnings |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| emx1_base_editor | 25000 | 24976 | 24 | 0 | 0 | 3915 | 37.29 | 99.68% | 27.709% | low-identity reads excluded |
+| site | reference bp | samples | QC-passed reads | alignment-passed reads | max per-base edit % | target positions |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Primary site | 238 | 1 | 25000 | 24971 | 27.716% | 135, 136, 137, 138, 139, 140, 141, 142, 143, 144 |
 
-## Target Window
+## Expected Edit Summary
 
-| position | ref | signal % | substitution reads | expected edit reads | expected edit % |
-| ---: | --- | ---: | ---: | ---: | ---: |
-| 136 | C | 27.709% | 6920 | 6708 | 26.860% |
-| 137 | C | 22.916% | 5723 | 5650 | 22.624% |
-| 135 | T | 0.364% | 91 | 0 | 0.000% |
-| 141 | C | 0.144% | 36 | 16 | 0.064% |
-| 138 | G | 0.092% | 23 | 0 | 0.000% |
-| 139 | A | 0.088% | 22 | 0 | 0.000% |
-| 142 | A | 0.072% | 18 | 0 | 0.000% |
-| 144 | A | 0.072% | 18 | 0 | 0.000% |
+| site | sample | model | expected reads | covered target-position reads | current-target rate | top expected position |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| Primary site | emx1_base_editor | C>T | 12376 | 74913 | 16.520% | 136 C, 26.871% |
 
-## Substitution Spectrum
+## Sample Summary
 
-| conversion | reads | percent |
-| --- | ---: | ---: |
-| C>T | 12877 | 0.793% |
-| T>C | 684 | 0.074% |
-| C>A | 634 | 0.039% |
-| G>A | 517 | 0.029% |
-| T>G | 428 | 0.061% |
-| A>G | 388 | 0.030% |
-| A>C | 354 | 0.028% |
-| C>G | 334 | 0.033% |
+| site | sample | label | QC-passed reads | alignment-passed reads | low-identity excluded | low-coverage excluded | unique allele sequences | mean Q | mean identity | max per-base edit % | warnings |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Primary site | emx1_base_editor | emx1_base_editor | 25000 | 24971 | 27 | 2 | 3910 | 37.29 | 99.67% | 27.716% | low-identity reads excluded; low-coverage reads excluded |
 
-## Interpretation Notes
+## Notes
 
-- Expected edit model: cytosine base editing (C>T).
-- Raw R1/R2 FASTQ files were joined by high-confidence overlap consensus when possible, then reads were QC-filtered, unique-read aggregated, aligned to the amplicon in both orientations, and summarized at 1-based amplicon coordinates.
-- Edit percentages use position-level covered reads as the denominator; terminal no-coverage gaps are not counted as deletion edits.
-- This benchmark is intended as a reproducible validation fixture, not as a claim of equivalence to every CRISPResso2 output table.
+- Reads were aligned with semi-global Gotoh affine-gap DP with left-alignment normalization and filtered at 80.0% identity and 25.0% reference coverage.
+- Edit percentages use position-level non-N covered reads as the denominator; terminal no-coverage gaps are not counted as deletion edits.
+- Raw R1/R2 FASTQ files are grouped by sample name and joined by overlap consensus (including dovetail read-through trimming) when possible; unjoined pairs are reported in QC exports.
+- Joined FASTQ files take precedence when raw and joined files are provided for the same sample to avoid double counting.

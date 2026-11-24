@@ -1,11 +1,11 @@
-"sample","position","ref_base","substitution_reads","deletion_reads","insertion_reads","signal_reads","denominator","percent","expected_edit_reads","expected_edit_percent","A","C","G","T","N"
-"emx1_base_editor","135","T","91","15","17","91","24974","0.3643789541122768","0","0","0","56","35","0","0"
-"emx1_base_editor","136","C","6920","74","30","6920","24974","27.708817169856655","6708","26.85993433170497","71","0","141","6708","0"
-"emx1_base_editor","137","C","5723","47","44","5723","24974","22.915832465764392","5650","22.62352846960839","26","0","47","5650","0"
-"emx1_base_editor","138","G","23","58","4","23","24974","0.09209577961079522","0","0","12","5","0","6","0"
-"emx1_base_editor","139","A","22","55","0","22","24974","0.08809161527989108","0","0","0","3","17","2","0"
-"emx1_base_editor","140","G","13","45","1","13","24974","0.052054136301753824","0","0","4","4","0","5","0"
-"emx1_base_editor","141","C","36","40","27","36","24974","0.14414991591254905","16","0.06406662929446624","15","0","5","16","0"
-"emx1_base_editor","142","A","18","65","0","18","24974","0.07207495795627453","0","0","0","4","14","0","0"
-"emx1_base_editor","143","G","8","39","6","8","24974","0.03203331464723312","0","0","6","1","0","1","0"
-"emx1_base_editor","144","A","18","48","0","18","24974","0.07207495795627453","0","0","0","6","8","4","0"
+site,sample,label,position,ref_base,ref_reads,substitution_reads,deletion_reads,insertion_reads,indel_reads,intended_edit_reads,unwanted_edit_reads,ignored_region,signal_mode,signal_reads,denominator,percent,expected_edit_reads,expected_edit_percent,A,C,G,T,N
+Primary site,emx1_base_editor,emx1_base_editor,135,T,24854,90,27,1,28,0,118,false,substitution,90,24971,0.36041808497857514,0,0,0,54,36,0,0
+Primary site,emx1_base_editor,emx1_base_editor,136,C,17997,6921,53,2,55,0,6976,false,substitution,6921,24971,27.71615073485243,6710,26.8711705578471,71,0,140,6710,0
+Primary site,emx1_base_editor,emx1_base_editor,137,C,19200,5723,48,7,55,0,5778,false,substitution,5723,24971,22.918585559248726,5650,22.626246445877218,26,0,47,5650,0
+Primary site,emx1_base_editor,emx1_base_editor,138,G,24884,25,62,2,64,0,89,false,substitution,25,24971,0.10011613471627087,0,0,12,6,0,7,0
+Primary site,emx1_base_editor,emx1_base_editor,139,A,24881,22,68,0,68,0,90,false,substitution,22,24971,0.08810219855031837,0,0,0,3,17,2,0
+Primary site,emx1_base_editor,emx1_base_editor,140,G,24893,12,66,0,66,0,78,false,substitution,12,24971,0.04805574466381002,0,0,4,4,0,4,0
+Primary site,emx1_base_editor,emx1_base_editor,141,C,24876,33,62,5,67,0,100,false,substitution,33,24971,0.13215329782547755,16,0.06407432621841336,14,0,3,16,0
+Primary site,emx1_base_editor,emx1_base_editor,142,A,24888,18,65,0,65,0,83,false,substitution,18,24971,0.07208361699571503,0,0,0,4,14,0,0
+Primary site,emx1_base_editor,emx1_base_editor,143,G,24912,9,50,4,54,0,63,false,substitution,9,24971,0.036041808497857514,0,0,7,1,0,1,0
+Primary site,emx1_base_editor,emx1_base_editor,144,A,24907,17,47,0,47,0,64,false,substitution,17,24971,0.06807897160706419,0,0,0,6,7,4,0

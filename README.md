@@ -1,86 +1,71 @@
-# Amplicon Analyzer
+# Amplicon Analyzer (v2.0)
 
-Amplicon Analyzer is a static web app for amplicon FASTQ analysis. It runs read QC, paired-end overlap joining, reference alignment, mutation calling, and figure export from a browser page.
+Amplicon Analyzer is a zero-dependency, 100% client-side static web application and Node.js CLI for amplicon NGS FASTQ QC, paired-end overlap consensus joining, Gotoh affine-gap alignment, Base Editing / TALED / Prime Editing mutation calling, and publication-ready figure export.
 
-Open the app:
+Open the live web app:
 
 ```text
-https://best916116-crypto.github.io/NGS_analyzer/
+https://park-junjae.github.io/NGS_analyzer/
 ```
 
-## Features
+## Key Features (v2.0)
 
-- FASTQ, FASTQ.GZ, and joined FASTQ text input
-- File or folder selection for numbered sample batches
-- Automatic R1/R2 sample grouping and overlap-consensus joining
-- Custom, Cas / CRISPR, TALE / TALEN, and Prime Editor target annotation
-- Optional multi-site analysis
-- Setting CSV import and template export
-- QC table, mutation table, allele spectrum, selected-sample allele reports, summary JSON, and heatmap export
-- Zoomable heatmap with full-figure and visible-viewport PNG export
+- **Single-source core engine (`src/core.js`)**: Identical bioinformatics algorithms shared across the browser UI, Web Worker (`src/worker.js`), and Node.js CLI (`tools/amplicon-analyzer-benchmark.mjs`) — zero build step, zero browser/CLI drift.
+- **Gotoh affine-gap semi-global alignment + canonical left-alignment**: Affine gap scoring (`match +2`, `mismatch -2`, `gapOpen -6`, `gapExtend -1`) with k-mer orientation pre-check, automatic unbanded fallback, canonical homopolymer/repeat indel left-alignment, insertion-aware identity, and minimum reference coverage gating (`minCoverage`) to reject primer-dimer noise.
+- **Dovetail paired-end overlap merging**: Handles both standard overlaps (`offset >= 0`) and short-amplicon read-through dovetails (`offset < 0`) with adapter overhang trimming, lockstep O(1)-memory streaming pairing, and Bayesian Phred consensus scoring.
+- **Smart replicate-safe filename grouping**: Distinguishes explicit `R1`/`R2` pairs from single-end biological replicates (`WT_1`, `WT_2`, `WT_3`) and ignores 6–8 digit dates or gene names (`261124_ND1_05`) when extracting sample numbers.
+- **Per-base quality masking & N-base exclusion**: Optional `minBaseQ` masks low-quality single bases to `N`, and `N` bases are excluded from mutation counts and per-position denominators.
+- **Prime Editing event-level & read-level quantification**: Multi-base insertions (`52insATG`, `52insAA`) and deletions (`del61-63`) are scored as canonical events (guaranteeing `<= 100%` per-position rates) alongside mutually exclusive read-level classification (`Pure Intended PE`, `Intended + Unwanted`, `Partial Intended`, `Unwanted Indel/Sub`, `Unedited WT`).
+- **Interactive workflow & one-click exports**: Web Worker streaming gzip parser, interactive clickable reference sequence ruler, live re-filtering without re-alignment, window-cropped heatmaps with clickable cell inspector, live aligned Allele Report SVG preview, Base Composition & Indel Length Distribution charts, Excel/Prism TSV clipboard copy, batch sample renaming, `localStorage` presets, and one-click **`Download All (.zip)`**.
 
 ## Basic Use
 
-1. Open the app.
-2. Enter the site name and full reference amplicon sequence.
-3. Select the assay type and exact target positions.
-4. Add FASTQ files or choose a folder.
-5. Adjust QC and alignment settings if needed. Leave `Read limit per sample` blank, or enter `0`, to process all reads.
-6. Run the analysis.
-7. Export tables, summary files, and figures.
+1. Open the app at `https://park-junjae.github.io/NGS_analyzer/`.
+2. Enter the site name and full reference amplicon sequence (or load a saved preset / Setting CSV).
+3. Select the assay type (`Custom`, `Cas / CRISPR`, `TALE / TALEN`, or `Prime editor`) and click bases on the interactive ruler to toggle target positions.
+4. Drag-and-drop FASTQ / FASTQ.GZ files, nested folders, or a Setting CSV onto the drop zone.
+5. Verify inferred pairing, targets, and QC thresholds in Preflight. Leave `Read limit / sample` blank (or `0`) to process all reads.
+6. Click **Run analysis** (executes asynchronously in a Web Worker with live reads/sec and ETA).
+7. Inspect interactive charts, copy tables straight into Excel/Prism, or click **Download All (.zip)**.
 
 ## Inputs
 
 | Input | Notes |
 | --- | --- |
 | `.fastq`, `.fq` | Plain FASTQ |
-| `.fastq.gz`, `.fq.gz` | Gzip-compressed FASTQ |
-| `.fastjoin`, `.fastqjoin`, `.fqjoin`, `.join`, `.txt` | Joined FASTQ-style text |
-| Site name | Label used in figures, reports, and site-specific filenames |
-| Reference amplicon | Full expected PCR amplicon sequence |
-| Setting CSV | Optional run configuration |
-
-For raw paired-end files, filenames with common `R1` / `R2` markers are grouped by sample. R2 reads are reverse-complemented and joined to R1 when a high-confidence overlap is found. Unjoined pairs are reported in the QC export.
-
-If joined FASTQ files and raw R1/R2 files are provided for the same sample, joined files are used and raw files are skipped for that sample.
-
-`Read limit per sample` is optional. When it is blank or `0`, every parsed read is processed. Use a numeric limit only for quick validation runs because downstream read counts and allele frequencies will be based on that subset.
-
-## Setting CSV
-
-The app can export a setting template with one row per amplicon site:
-
-```text
-site_name,reference_amplicon_sequence,target_positions,assay_type,spacer_sequence,pam_sequence,spacer_window,tale_left_sequence,tale_right_sequence,tale_spacer_sequence,tale_padding,prime_edited_amplicon_sequence,prime_intended_edits,prime_ignore_regions,expected_edit,sample_start,sample_end,expected_sample_count,preferred_input,notes
-```
-
-Blank fields are ignored. `assay_type` may be `custom`, `cas`, `tale`, or `prime`. If `assay_type` is blank, the app infers the assay from filled spacer, PAM, TALE binding-site, or Prime Editor fields. For TALE / TALEN rows, the matched spacer is annotated as a targetable region; exact target bases come from `target_positions`.
-
-Prime Editor mode separates intended and unwanted edits. Define intended edits with a full `prime_edited_amplicon_sequence` or a compact `prime_intended_edits` list such as `C45T,52insA,del61`. Use `prime_ignore_regions` for PBS, RTT, primer, or other regions that should remain in raw tables but be excluded from unwanted-edit signal.
+| `.fastq.gz`, `.fq.gz` | Gzip-compressed FASTQ (stream-decompressed in browser) |
+| `.fastjoin`, `.fastqjoin`, `.fqjoin`, `.join`, `.txt`, `.txt.gz` | Joined FASTQ-style text (including gzip) |
+| Setting CSV | Optional single-site or multi-site run configuration (`cas` 3'/5' PAM, `tale` padding, `prime`, `signal_mode`, per-site ranges) |
 
 ## Outputs
 
 | Output | Contents |
 | --- | --- |
-| `processed_mutation_table.csv` | Position-level mutation counts, intended/unwanted edit counts, and edit rates |
-| `target_window_table.csv` | Target-window subset of the mutation table, including Prime Editor intended/unwanted columns |
-| `substitution_matrix.csv` | Substitution counts by reference and observed base |
-| `allele_spectrum_table.csv` | Unique allele sequences and edit signatures |
-| `allele_report_<site>_<sample>.svg` | Publication-style allele spectrum report for the selected sample |
-| `allele_spectrum_<site>_<sample>.csv` | Allele spectrum CSV for the selected sample |
+| `<run>_bundle.zip` | One-click archive containing all CSVs, JSON summary, per-site heatmaps, and Markdown/HTML reports |
+| `sample_summary.csv` | One row per sample-site: aligned depth, `read_limit_reached`, target max/mean/indel %, `A>G`/`T>C`/`C>T`/`G>A` target %, bystander max %, expected-edit top pos/ref/%, and Prime read-level % |
+| `processed_mutation_table.csv` | Position-level counts (`ref_reads`, `substitution_reads`, `deletion_reads`, `insertion_reads`, `indel_reads`, `intended_edit_reads`, `unwanted_edit_reads`, `signal_mode`, `A/C/G/T/N`) |
+| `target_window_table.csv` | Target-window subset of the mutation table |
+| `substitution_matrix.csv` | Reference-to-observed substitution counts normalized across all covered positions of each reference base |
+| `allele_spectrum_table.csv` | Unique aligned allele sequences, coverage, and canonical edit signatures |
+| `allele_report_<site>_<sample>.svg/.png` | Alignment-projected publication allele spectrum report |
+| `base_composition_<site>_<sample>.svg/.png` | Stacked A/C/G/T/Del/Ins base composition chart across target window |
+| `indel_distribution_<site>_<sample>.svg/.png` | Signed indel length distribution (`-20` to `+20 bp`) |
 | `summary.mutations.csv` | Legacy-compatible C/G mutation outcome summary by sample |
 | `summary.nonX_per_pos.mutations.csv` | Legacy-compatible per-position non-reference mutation counts |
-| `qc_read_counts.csv` | Read count, filtering, alignment, and paired-end join summary |
-| `amplicon_run_summary.json` | Run settings, site summaries, QC totals, and top edits |
-| `amplicon_mutation_heatmap.svg` | Editable vector heatmap |
-| `amplicon_mutation_heatmap.png` | Full heatmap PNG |
-| `amplicon_mutation_heatmap_visible.png` | Current heatmap viewport PNG |
-| `amplicon_run_report.md` | Markdown run report |
-| `amplicon_run_report.html` | Self-contained HTML report |
+| `qc_read_counts.csv` | Read count, QC filtering, coverage/identity exclusion, masked bases, and paired-end join summary |
+| `amplicon_run_summary.json` | Engine version, Gotoh alignment parameters, site summaries, QC totals, and top edits |
+| `amplicon_mutation_heatmap.svg/.png` | Full or window-cropped editable vector heatmap & PNGs |
+| `amplicon_run_report.md` / `.html` | Reproducible Markdown and self-contained HTML reports |
 
-## Validation
+## Validation & Automated Testing
 
-Run the public FASTQ benchmark:
+Run the comprehensive ground-truth & independent Gotoh DP oracle fuzz test suite:
+
+```text
+node tools/test-suite.mjs
+```
+
+Run the public EMX1 CRISPResso2 FASTQ benchmark (25,000 reads):
 
 ```text
 node tools/amplicon-analyzer-benchmark.mjs benchmarks/public/crispresso2_base_editor/config.json
@@ -92,13 +77,16 @@ Run the paired-end truth test:
 node tools/validate-paired-end.mjs
 ```
 
-The paired-end test generates matching raw R1/R2 and joined FASTQ fixtures, then checks that both analysis paths report the same aligned read count, target edit position, and edit percentage.
-
 ## Repository Layout
 
 ```text
 .
 |-- index.html
+|-- src/
+|   |-- core.js
+|   |-- worker.js
+|   |-- app.js
+|   `-- zip.js
 |-- docs/
 |   `-- user_guide.html
 |-- benchmarks/
@@ -106,6 +94,7 @@ The paired-end test generates matching raw R1/R2 and joined FASTQ fixtures, then
 |       `-- crispresso2_base_editor/
 |-- tools/
 |   |-- amplicon-analyzer-benchmark.mjs
-|   `-- validate-paired-end.mjs
+|   |-- validate-paired-end.mjs
+|   `-- test-suite.mjs
 `-- README.md
 ```
