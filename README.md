@@ -1,6 +1,6 @@
-# Amplicon Analyzer (v2.1)
+# Amplicon Analyzer (v2.2)
 
-Amplicon Analyzer is a zero-dependency, 100% client-side static web application and Node.js CLI for amplicon NGS FASTQ QC, paired-end overlap consensus joining, Gotoh affine-gap alignment, Base Editing / TALED / Prime Editing mutation calling, and publication-ready figure export.
+Amplicon Analyzer is a zero-dependency, 100% client-side static web application and Node.js CLI for amplicon NGS FASTQ QC, paired-end overlap consensus joining, Gotoh affine-gap & Dual-Reference Prime Editing alignment, separate Insertion / Deletion breakdown, Base Editing / TALED / Prime Editing quantification, and publication-ready figure export.
 
 Open the live web app:
 
@@ -8,15 +8,21 @@ Open the live web app:
 https://park-junjae.github.io/NGS_analyzer/
 ```
 
-## Key Features (v2.1)
+## Key Features (v2.2)
 
 - **Single-source core engine (`src/core.js`)**: Identical bioinformatics algorithms shared across the browser UI, Web Worker (`src/worker.js`), and Node.js CLI (`tools/amplicon-analyzer-benchmark.mjs`) — zero build step, zero browser/CLI drift.
-- **Gotoh affine-gap semi-global alignment + canonical left-alignment**: Affine gap scoring (`match +2`, `mismatch -2`, `gapOpen -6`, `gapExtend -1`) with k-mer orientation pre-check, 9-mer off-target fast-reject (~3x speedup on multiplexed MiSeq runs), automatic unbanded fallback on local error clusters, canonical homopolymer/repeat indel left-alignment, **gap-compressed identity**, and **70% default non-N reference coverage** (`minCoverage`) to reject primer dimers and truncated misprimed PCR artifacts while keeping genuine internal deletions.
-- **Hardened FASTQ & Edgar–Flyvbjerg (2015) Bayesian paired-end consensus**: Supports **Illumina multi-member concatenated `.fastq.gz` & BGZF** natively in Chrome/Edge/Safari/Firefox (`openBrowserFastqStream`, solving Chromium's `DecompressionStream` single-member limit), UTF-8 BOM, wrapped multi-line records, Phred+64 auto-detection/conversion, optional **3' Mott quality trimming (`trimQ`)**, exact 1-to-1 per-lane R1/R2 pairing (`pairMateKey`), BGI/Cutadapt `_[12]`/`-[12]` ID suffixes, dovetail read-through adapter trimming (`offset <= 0`), narrow banded `±3` overlap indel rescue, and max-entropy clamped Bayesian Phred consensus with equal-Q tie-`N` protection.
-- **Smart replicate-safe filename grouping & MAUND / IBS compatibility**: Distinguishes explicit `R1`/`R2` pairs from single-end biological replicates (`WT_1`, `WT_2`, `WT_3`), recognizes `.extendedFrags`/`.assembled`/`.fastqjoin` joined files, imports IBS/MAUND row-based `run_align_mutations` Setting CSVs (exact `pamStart`-anchored `--user_region_beg_offset` on forward/reverse strands + automatic sample range inference), and exports legacy `summary.mutations.csv` & `summary.nonX_per_pos.mutations.csv`.
-- **Base Editing Read-Level Product Purity & Wilson 95% CI**: Supports all 12 expected substitution types (`C>T`, `G>A`, `A>G`, `T>C`, plus all transversions), computes target-window read-level product purity (immune to distant primer-oligo 1-bp deletions), and reports **Wilson 95% confidence intervals** in the Cell Inspector, Overview, and Markdown/HTML reports.
-- **Prime Editing event-level & read-level quantification**: Supports `delins`, MNPs, `61_63del`, reference-base mismatch warnings, composite multi-edit canonicalization, and mutually exclusive read-level outcomes (`Pure Intended PE`, `Intended + Unwanted`, `Partial Clean`, `Partial + Unwanted`, `Unwanted Only`, `Unedited WT`, plus `Uncovered` exclusion from `evaluableReads`).
-- **Interactive workflow & publication-ready figure export**: Web Worker streaming gzip parser, interactive clickable reference sequence ruler, live per-site re-filtering without re-alignment, **control background subtraction (`Bg: -<control>`)** on full/window-cropped heatmaps with clickable cell inspector, live aligned Allele Report SVG, stacked Base Composition chart, signed Net-Indel Length Distribution (with `0 (bal)` & Frameshift %), Excel/Prism TSV clipboard copy, batch sample renaming, `localStorage` presets, and one-click **`Download All (.zip)`**.
+- **Prime Editing Intended Insertion & Deletion Dual-Reference Engine (New in v2.2)**:
+  - **Flank-anchored Dual-Reference alignment (`alignPrimeReferencePair` + `composeAlignments`)**: Recovers large intended PE insertions & deletions (`+1 bp` to `+300 bp`, `-1 bp` to `-300 bp`) and multi-base recodings without semi-global flank clipping, while guarding against mis-aligned NHEJ deletions via WT Gotoh score / coverage / identity gating and adjacent `D+I` collapse.
+  - **Live PE Quantification Window (`±15 bp` UI default, editable live to `0 = full amplicon`)**: Isolates true PE outcomes from universal primer-oligo 1-bp synthesis deletions and distal SNPs (`50–100 bp` away), with automatic Wilson 95% CI, separate **Unwanted Indel (Only & Any)** vs **Unwanted Sub**, **PE Purity (`Pure PE / (Pure PE + Any Unwanted Indel)`)**, **Edit:Indel ratio**, and **3' RTT-adjacent pegRNA scaffold readthrough** detection.
+  - **Publication Prime Editing Efficiency Summary SVG**: Horizontal stacked bar chart comparing `Pure PE`, `PE + Unw`, `Partial`, `Unw Indel`, and `Unw Sub` across all samples with `Pure PE% | Any Unw Indel% | Edit:Indel` stats.
+- **Separate Deletion vs Insertion Analysis (New in v2.2)**:
+  - Dedicated **`Deletion only`** and **`Insertion only`** heatmap signal modes.
+  - **Read-Level Insertion & Deletion Breakdown** (scoped to Target/PE window or Full amplicon) reporting `Pure Del`, `Pure Ins`, `Del + Ins`, `Any Del`, `Any Ins`, `Total Indel`, `Frameshift %`, and `Del:Ins ratio`.
+  - **Mirrored Deletion vs Insertion Position Profile SVG**, **Scoped Indel Length Distribution SVG**, **Top Deletion & Top Insertion Events** tables (flagging `[Intended]` edits), and **`indel_events_table.csv`** export.
+- **macOS & Hidden System File Protection (New in v2.2)**: Automatically skips `__MACOSX/`, `._*` AppleDouble files, `.DS_Store`, `Thumbs.db`, `Desktop.ini`, and hidden dot-directories during folder upload and drag-and-drop.
+- **Gotoh affine-gap semi-global alignment + canonical left-alignment**: Affine gap scoring (`match +2`, `mismatch -2`, `gapOpen -6`, `gapExtend -1`) with k-mer orientation pre-check, 9-mer/7-mer off-target fast-reject, automatic unbanded fallback on local error clusters, canonical homopolymer/repeat indel left-alignment, **gap-compressed identity**, and **70% default non-N reference coverage** (`minCoverage`).
+- **Hardened FASTQ & Edgar–Flyvbjerg (2015) Bayesian paired-end consensus**: Supports **Illumina multi-member concatenated `.fastq.gz` & BGZF** natively in Chrome/Edge/Safari/Firefox (`openBrowserFastqStream`), UTF-8 BOM, wrapped multi-line records, Phred+64 auto-detection/conversion, optional **3' Mott quality trimming (`trimQ`)**, exact 1-to-1 per-lane R1/R2 pairing (`pairMateKey`), dovetail read-through adapter trimming (`offset <= 0`), and narrow banded `±3` overlap indel rescue.
+- **Smart replicate-safe filename grouping, MAUND / IBS compatibility & Base Editing Product Purity**: Imports IBS/MAUND `run_align_mutations` Setting CSVs, exports legacy `summary.mutations.csv` & `summary.nonX_per_pos.mutations.csv`, computes Base Editing read-level purity + Wilson 95% CI across all 12 substitutions, and supports control background subtraction (`Bg: -<control>`) and one-click **`Download All (.zip)`**.
 
 ## Basic Use
 
@@ -47,9 +53,12 @@ https://park-junjae.github.io/NGS_analyzer/
 | `target_window_table.csv` | Target-window subset of the mutation table |
 | `substitution_matrix.csv` | Reference-to-observed substitution counts normalized across all covered positions of each reference base |
 | `allele_spectrum_table.csv` | Unique aligned allele sequences, coverage, and canonical edit signatures |
+| `indel_events_table.csv` | Per-sample top deletion & insertion events (position, size, sequence, intended flag, reads, %, frame class) |
+| `prime_editing_summary.svg/.png` | Horizontal stacked Prime Editing outcome summary across all samples with `Pure PE% \| Any Unw Indel% \| Edit:Indel` |
+| `del_ins_profile_<site>_<sample>.svg/.png` | Mirrored Deletion % (top) vs Insertion % (bottom) per-position profile |
 | `allele_report_<site>_<sample>.svg/.png` | Alignment-projected publication allele spectrum report |
 | `base_composition_<site>_<sample>.svg/.png` | Stacked A/C/G/T/Del/Ins base composition chart across target window |
-| `indel_distribution_<site>_<sample>.svg/.png` | Signed indel length distribution (`-20` to `+20 bp`) |
+| `indel_distribution_<site>_<sample>.svg/.png` | Signed net-indel length distribution (`-20` to `+20 bp`, Target/PE window or Full amplicon) |
 | `summary.mutations.csv` | Legacy-compatible C/G mutation outcome summary by sample |
 | `summary.nonX_per_pos.mutations.csv` | Legacy-compatible per-position non-reference mutation counts |
 | `qc_read_counts.csv` | Read count, QC filtering, coverage/identity exclusion, masked bases, and paired-end join summary |
@@ -59,7 +68,7 @@ https://park-junjae.github.io/NGS_analyzer/
 
 ## Validation & Automated Testing
 
-Run the comprehensive 30-test ground-truth, security, & independent Gotoh DP oracle fuzz test suite:
+Run the comprehensive 39-test ground-truth, Prime Dual-Reference, security, & independent Gotoh DP oracle fuzz test suite:
 
 ```text
 node tools/test-suite.mjs

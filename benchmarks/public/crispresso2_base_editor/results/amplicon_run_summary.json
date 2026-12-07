@@ -1,5 +1,5 @@
 {
-  "engineVersion": "2.1.0",
+  "engineVersion": "2.2.0",
   "alignmentParams": {
     "match": 2,
     "mismatch": -2,
@@ -9,7 +9,7 @@
     "kmerSize": 7
   },
   "runName": "CRISPResso2 EMX1 Base Editor Public FASTQ Benchmark",
-  "createdAt": "2026-11-24T19:58:06.340Z",
+  "createdAt": "2026-12-07T03:32:41.430Z",
   "displayedSite": "Primary site",
   "routingMode": "all",
   "sampleNumberFilter": {
@@ -35,6 +35,7 @@
     "targetWindowTable": "target_window_table.csv",
     "substitutionMatrix": "substitution_matrix.csv",
     "alleleSpectrumTable": "allele_spectrum_table.csv",
+    "indelEventsTable": "indel_events_table.csv",
     "legacyMutationSummary": "summary.mutations.csv",
     "legacyPerPositionSummary": "summary.nonX_per_pos.mutations.csv",
     "qcReadCounts": "qc_read_counts.csv",
@@ -160,6 +161,986 @@
               "uneditedScopePct": 71.19913489266261,
               "productPurityPct": 92.04561257126964,
               "baseLevelPurityPct": 97.63126727200947
+            },
+            "indelSummary": {
+              "scopeLabel": "Target window ±5 bp (130–149 bp)",
+              "hasScopedWindow": true,
+              "scopeMin": 130,
+              "scopeMax": 149,
+              "scoped": {
+                "alignedReads": 24968,
+                "pureDeletionReads": 107,
+                "pureDeletionPct": 0.42854854213393145,
+                "pureInsertionReads": 26,
+                "pureInsertionPct": 0.10413329061198333,
+                "complexDelInsReads": 3,
+                "complexDelInsPct": 0.012015379685998077,
+                "anyDeletionReads": 110,
+                "anyDeletionPct": 0.4405639218199295,
+                "anyInsertionReads": 29,
+                "anyInsertionPct": 0.11614867029798141,
+                "anyIndelReads": 136,
+                "anyIndelPct": 0.5446972124319128,
+                "noIndelReads": 24832,
+                "noIndelPct": 99.45530278756809,
+                "frameshiftReads": 79,
+                "frameshiftOfAlignedPct": 0.3164049983979494,
+                "frameshiftOfIndelPct": 58.08823529411765,
+                "inframeReads": 57,
+                "inframeOfAlignedPct": 0.22829221403396346,
+                "delToInsRatio": 3.793103448275862,
+                "indelDistribution": [
+                  {
+                    "size": -78,
+                    "reads": 3
+                  },
+                  {
+                    "size": -61,
+                    "reads": 1
+                  },
+                  {
+                    "size": -60,
+                    "reads": 3
+                  },
+                  {
+                    "size": -45,
+                    "reads": 2
+                  },
+                  {
+                    "size": -41,
+                    "reads": 2
+                  },
+                  {
+                    "size": -33,
+                    "reads": 1
+                  },
+                  {
+                    "size": -27,
+                    "reads": 2
+                  },
+                  {
+                    "size": -26,
+                    "reads": 11
+                  },
+                  {
+                    "size": -14,
+                    "reads": 1
+                  },
+                  {
+                    "size": -12,
+                    "reads": 2
+                  },
+                  {
+                    "size": -11,
+                    "reads": 3
+                  },
+                  {
+                    "size": -10,
+                    "reads": 4
+                  },
+                  {
+                    "size": -8,
+                    "reads": 6
+                  },
+                  {
+                    "size": -7,
+                    "reads": 4
+                  },
+                  {
+                    "size": -6,
+                    "reads": 15
+                  },
+                  {
+                    "size": -5,
+                    "reads": 16
+                  },
+                  {
+                    "size": -4,
+                    "reads": 3
+                  },
+                  {
+                    "size": -3,
+                    "reads": 18
+                  },
+                  {
+                    "size": -2,
+                    "reads": 4
+                  },
+                  {
+                    "size": -1,
+                    "reads": 6
+                  },
+                  {
+                    "size": 0,
+                    "reads": 3
+                  },
+                  {
+                    "size": 1,
+                    "reads": 6
+                  },
+                  {
+                    "size": 3,
+                    "reads": 4
+                  },
+                  {
+                    "size": 4,
+                    "reads": 1
+                  },
+                  {
+                    "size": 5,
+                    "reads": 4
+                  },
+                  {
+                    "size": 6,
+                    "reads": 2
+                  },
+                  {
+                    "size": 7,
+                    "reads": 3
+                  },
+                  {
+                    "size": 8,
+                    "reads": 2
+                  },
+                  {
+                    "size": 10,
+                    "reads": 1
+                  },
+                  {
+                    "size": 11,
+                    "reads": 1
+                  },
+                  {
+                    "size": 12,
+                    "reads": 2
+                  }
+                ],
+                "topDeletions": [
+                  {
+                    "type": "deletion",
+                    "position": 142,
+                    "endPosition": 144,
+                    "length": 3,
+                    "sequence": "AGA",
+                    "label": "del142-144",
+                    "isIntended": false,
+                    "reads": 13,
+                    "pct": 0.052066645305991664
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 138,
+                    "endPosition": 142,
+                    "length": 5,
+                    "sequence": "GAGCA",
+                    "label": "del138-142",
+                    "isIntended": false,
+                    "reads": 10,
+                    "pct": 0.040051265619993594
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 123,
+                    "endPosition": 148,
+                    "length": 26,
+                    "sequence": "GAAGGGCCTGAGTCCGAGCAGAAGAA",
+                    "label": "del123-148",
+                    "isIntended": false,
+                    "reads": 10,
+                    "pct": 0.040051265619993594
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 136,
+                    "endPosition": 136,
+                    "length": 1,
+                    "sequence": "C",
+                    "label": "del136C",
+                    "isIntended": false,
+                    "reads": 7,
+                    "pct": 0.028035885933995513
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 136,
+                    "endPosition": 141,
+                    "length": 6,
+                    "sequence": "CCGAGC",
+                    "label": "del136-141",
+                    "isIntended": false,
+                    "reads": 6,
+                    "pct": 0.024030759371996155
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 139,
+                    "endPosition": 141,
+                    "length": 3,
+                    "sequence": "AGC",
+                    "label": "del139-141",
+                    "isIntended": false,
+                    "reads": 5,
+                    "pct": 0.020025632809996797
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 136,
+                    "endPosition": 140,
+                    "length": 5,
+                    "sequence": "CCGAG",
+                    "label": "del136-140",
+                    "isIntended": false,
+                    "reads": 3,
+                    "pct": 0.012015379685998077
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 132,
+                    "endPosition": 137,
+                    "length": 6,
+                    "sequence": "GAGTCC",
+                    "label": "del132-137",
+                    "isIntended": false,
+                    "reads": 3,
+                    "pct": 0.012015379685998077
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 138,
+                    "endPosition": 143,
+                    "length": 6,
+                    "sequence": "GAGCAG",
+                    "label": "del138-143",
+                    "isIntended": false,
+                    "reads": 3,
+                    "pct": 0.012015379685998077
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 116,
+                    "endPosition": 193,
+                    "length": 78,
+                    "sequence": "GGAGGAGGAAGGGCCTGAGTCCGAGCAGAAGAAGAAGGGCTCCCATCACATCAACCGGTGGCGCATTGCCACGAAGCA",
+                    "label": "del116-193",
+                    "isIntended": false,
+                    "reads": 3,
+                    "pct": 0.012015379685998077
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 136,
+                    "endPosition": 142,
+                    "length": 7,
+                    "sequence": "CCGAGCA",
+                    "label": "del136-142",
+                    "isIntended": false,
+                    "reads": 3,
+                    "pct": 0.012015379685998077
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 138,
+                    "endPosition": 145,
+                    "length": 8,
+                    "sequence": "GAGCAGAA",
+                    "label": "del138-145",
+                    "isIntended": false,
+                    "reads": 3,
+                    "pct": 0.012015379685998077
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 136,
+                    "endPosition": 143,
+                    "length": 8,
+                    "sequence": "CCGAGCAG",
+                    "label": "del136-143",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 103,
+                    "endPosition": 143,
+                    "length": 41,
+                    "sequence": "AACGGCAGAAGCTGGAGGAGGAAGGGCCTGAGTCCGAGCAG",
+                    "label": "del103-143",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 144,
+                    "endPosition": 148,
+                    "length": 5,
+                    "sequence": "AAGAA",
+                    "label": "del144-148",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  }
+                ],
+                "topInsertions": [
+                  {
+                    "type": "insertion",
+                    "position": 146,
+                    "endPosition": 146,
+                    "length": 1,
+                    "sequence": "A",
+                    "label": "146insA",
+                    "isIntended": false,
+                    "reads": 4,
+                    "pct": 0.016020506247997435
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 141,
+                    "endPosition": 141,
+                    "length": 7,
+                    "sequence": "AGAAGAA",
+                    "label": "141insAGAAGAA",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 143,
+                    "endPosition": 143,
+                    "length": 5,
+                    "sequence": "AAGAA",
+                    "label": "143insAAGAA",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 143,
+                    "endPosition": 143,
+                    "length": 1,
+                    "sequence": "A",
+                    "label": "143insA",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 132,
+                    "endPosition": 132,
+                    "length": 3,
+                    "sequence": "AGT",
+                    "label": "132insAGT",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 135,
+                    "endPosition": 135,
+                    "length": 5,
+                    "sequence": "CCGAG",
+                    "label": "135insCCGAG",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 141,
+                    "endPosition": 141,
+                    "length": 3,
+                    "sequence": "AGA",
+                    "label": "141insAGA",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 137,
+                    "endPosition": 137,
+                    "length": 6,
+                    "sequence": "GAGTTT",
+                    "label": "137insGAGTTT",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 137,
+                    "endPosition": 137,
+                    "length": 8,
+                    "sequence": "GAGCAGAA",
+                    "label": "137insGAGCAGAA",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 141,
+                    "endPosition": 141,
+                    "length": 6,
+                    "sequence": "AGAAGA",
+                    "label": "141insAGAAGA",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 138,
+                    "endPosition": 138,
+                    "length": 10,
+                    "sequence": "AGCAGAAGAA",
+                    "label": "138insAGCAGAAGAA",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 137,
+                    "endPosition": 137,
+                    "length": 11,
+                    "sequence": "GAGCAGATTTT",
+                    "label": "137insGAGCAGATTTT",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 141,
+                    "endPosition": 141,
+                    "length": 4,
+                    "sequence": "AGAA",
+                    "label": "141insAGAA",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 132,
+                    "endPosition": 132,
+                    "length": 1,
+                    "sequence": "A",
+                    "label": "132insA",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 137,
+                    "endPosition": 137,
+                    "length": 12,
+                    "sequence": "GAGCAGAAGAAT",
+                    "label": "137insGAGCAGAAGAAT",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  }
+                ]
+              },
+              "full": {
+                "alignedReads": 24968,
+                "pureDeletionReads": 166,
+                "pureDeletionPct": 0.6648510092918937,
+                "pureInsertionReads": 26,
+                "pureInsertionPct": 0.10413329061198333,
+                "complexDelInsReads": 16,
+                "complexDelInsPct": 0.06408202499198974,
+                "anyDeletionReads": 182,
+                "anyDeletionPct": 0.7289330342838833,
+                "anyInsertionReads": 42,
+                "anyInsertionPct": 0.1682153156039731,
+                "anyIndelReads": 208,
+                "anyIndelPct": 0.8330663248958666,
+                "noIndelReads": 24760,
+                "noIndelPct": 99.16693367510413,
+                "frameshiftReads": 141,
+                "frameshiftOfAlignedPct": 0.5647228452419096,
+                "frameshiftOfIndelPct": 67.78846153846155,
+                "inframeReads": 67,
+                "inframeOfAlignedPct": 0.26834347965395705,
+                "delToInsRatio": 4.333333333333333,
+                "indelDistribution": [
+                  {
+                    "size": -78,
+                    "reads": 3
+                  },
+                  {
+                    "size": -61,
+                    "reads": 1
+                  },
+                  {
+                    "size": -60,
+                    "reads": 3
+                  },
+                  {
+                    "size": -49,
+                    "reads": 1
+                  },
+                  {
+                    "size": -45,
+                    "reads": 2
+                  },
+                  {
+                    "size": -41,
+                    "reads": 2
+                  },
+                  {
+                    "size": -33,
+                    "reads": 1
+                  },
+                  {
+                    "size": -27,
+                    "reads": 2
+                  },
+                  {
+                    "size": -26,
+                    "reads": 11
+                  },
+                  {
+                    "size": -14,
+                    "reads": 1
+                  },
+                  {
+                    "size": -12,
+                    "reads": 2
+                  },
+                  {
+                    "size": -11,
+                    "reads": 3
+                  },
+                  {
+                    "size": -10,
+                    "reads": 4
+                  },
+                  {
+                    "size": -8,
+                    "reads": 8
+                  },
+                  {
+                    "size": -7,
+                    "reads": 4
+                  },
+                  {
+                    "size": -6,
+                    "reads": 15
+                  },
+                  {
+                    "size": -5,
+                    "reads": 16
+                  },
+                  {
+                    "size": -4,
+                    "reads": 3
+                  },
+                  {
+                    "size": -3,
+                    "reads": 20
+                  },
+                  {
+                    "size": -2,
+                    "reads": 4
+                  },
+                  {
+                    "size": -1,
+                    "reads": 67
+                  },
+                  {
+                    "size": 0,
+                    "reads": 9
+                  },
+                  {
+                    "size": 1,
+                    "reads": 4
+                  },
+                  {
+                    "size": 3,
+                    "reads": 4
+                  },
+                  {
+                    "size": 4,
+                    "reads": 1
+                  },
+                  {
+                    "size": 5,
+                    "reads": 4
+                  },
+                  {
+                    "size": 6,
+                    "reads": 3
+                  },
+                  {
+                    "size": 7,
+                    "reads": 3
+                  },
+                  {
+                    "size": 8,
+                    "reads": 2
+                  },
+                  {
+                    "size": 10,
+                    "reads": 1
+                  },
+                  {
+                    "size": 11,
+                    "reads": 1
+                  },
+                  {
+                    "size": 12,
+                    "reads": 2
+                  },
+                  {
+                    "size": 27,
+                    "reads": 1
+                  }
+                ],
+                "topDeletions": [
+                  {
+                    "type": "deletion",
+                    "position": 19,
+                    "endPosition": 19,
+                    "length": 1,
+                    "sequence": "G",
+                    "label": "del19G",
+                    "isIntended": false,
+                    "reads": 16,
+                    "pct": 0.06408202499198974
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 142,
+                    "endPosition": 144,
+                    "length": 3,
+                    "sequence": "AGA",
+                    "label": "del142-144",
+                    "isIntended": false,
+                    "reads": 13,
+                    "pct": 0.052066645305991664
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 138,
+                    "endPosition": 142,
+                    "length": 5,
+                    "sequence": "GAGCA",
+                    "label": "del138-142",
+                    "isIntended": false,
+                    "reads": 10,
+                    "pct": 0.040051265619993594
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 123,
+                    "endPosition": 148,
+                    "length": 26,
+                    "sequence": "GAAGGGCCTGAGTCCGAGCAGAAGAA",
+                    "label": "del123-148",
+                    "isIntended": false,
+                    "reads": 10,
+                    "pct": 0.040051265619993594
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 136,
+                    "endPosition": 136,
+                    "length": 1,
+                    "sequence": "C",
+                    "label": "del136C",
+                    "isIntended": false,
+                    "reads": 7,
+                    "pct": 0.028035885933995513
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 136,
+                    "endPosition": 141,
+                    "length": 6,
+                    "sequence": "CCGAGC",
+                    "label": "del136-141",
+                    "isIntended": false,
+                    "reads": 6,
+                    "pct": 0.024030759371996155
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 139,
+                    "endPosition": 141,
+                    "length": 3,
+                    "sequence": "AGC",
+                    "label": "del139-141",
+                    "isIntended": false,
+                    "reads": 5,
+                    "pct": 0.020025632809996797
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 201,
+                    "endPosition": 201,
+                    "length": 1,
+                    "sequence": "G",
+                    "label": "del201G",
+                    "isIntended": false,
+                    "reads": 4,
+                    "pct": 0.016020506247997435
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 205,
+                    "endPosition": 205,
+                    "length": 1,
+                    "sequence": "A",
+                    "label": "del205A",
+                    "isIntended": false,
+                    "reads": 4,
+                    "pct": 0.016020506247997435
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 10,
+                    "endPosition": 10,
+                    "length": 1,
+                    "sequence": "G",
+                    "label": "del10G",
+                    "isIntended": false,
+                    "reads": 3,
+                    "pct": 0.012015379685998077
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 136,
+                    "endPosition": 140,
+                    "length": 5,
+                    "sequence": "CCGAG",
+                    "label": "del136-140",
+                    "isIntended": false,
+                    "reads": 3,
+                    "pct": 0.012015379685998077
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 46,
+                    "endPosition": 46,
+                    "length": 1,
+                    "sequence": "C",
+                    "label": "del46C",
+                    "isIntended": false,
+                    "reads": 3,
+                    "pct": 0.012015379685998077
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 132,
+                    "endPosition": 137,
+                    "length": 6,
+                    "sequence": "GAGTCC",
+                    "label": "del132-137",
+                    "isIntended": false,
+                    "reads": 3,
+                    "pct": 0.012015379685998077
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 138,
+                    "endPosition": 143,
+                    "length": 6,
+                    "sequence": "GAGCAG",
+                    "label": "del138-143",
+                    "isIntended": false,
+                    "reads": 3,
+                    "pct": 0.012015379685998077
+                  },
+                  {
+                    "type": "deletion",
+                    "position": 116,
+                    "endPosition": 193,
+                    "length": 78,
+                    "sequence": "GGAGGAGGAAGGGCCTGAGTCCGAGCAGAAGAAGAAGGGCTCCCATCACATCAACCGGTGGCGCATTGCCACGAAGCA",
+                    "label": "del116-193",
+                    "isIntended": false,
+                    "reads": 3,
+                    "pct": 0.012015379685998077
+                  }
+                ],
+                "topInsertions": [
+                  {
+                    "type": "insertion",
+                    "position": 146,
+                    "endPosition": 146,
+                    "length": 1,
+                    "sequence": "A",
+                    "label": "146insA",
+                    "isIntended": false,
+                    "reads": 4,
+                    "pct": 0.016020506247997435
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 141,
+                    "endPosition": 141,
+                    "length": 7,
+                    "sequence": "AGAAGAA",
+                    "label": "141insAGAAGAA",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 143,
+                    "endPosition": 143,
+                    "length": 5,
+                    "sequence": "AAGAA",
+                    "label": "143insAAGAA",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 143,
+                    "endPosition": 143,
+                    "length": 1,
+                    "sequence": "A",
+                    "label": "143insA",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 221,
+                    "endPosition": 221,
+                    "length": 1,
+                    "sequence": "T",
+                    "label": "221insT",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 204,
+                    "endPosition": 204,
+                    "length": 1,
+                    "sequence": "A",
+                    "label": "204insA",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 123,
+                    "endPosition": 123,
+                    "length": 1,
+                    "sequence": "A",
+                    "label": "123insA",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 186,
+                    "endPosition": 186,
+                    "length": 1,
+                    "sequence": "C",
+                    "label": "186insC",
+                    "isIntended": false,
+                    "reads": 2,
+                    "pct": 0.008010253123998718
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 40,
+                    "endPosition": 40,
+                    "length": 1,
+                    "sequence": "C",
+                    "label": "40insC",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 44,
+                    "endPosition": 44,
+                    "length": 1,
+                    "sequence": "G",
+                    "label": "44insG",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 132,
+                    "endPosition": 132,
+                    "length": 3,
+                    "sequence": "AGT",
+                    "label": "132insAGT",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 135,
+                    "endPosition": 135,
+                    "length": 5,
+                    "sequence": "CCGAG",
+                    "label": "135insCCGAG",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 141,
+                    "endPosition": 141,
+                    "length": 3,
+                    "sequence": "AGA",
+                    "label": "141insAGA",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 137,
+                    "endPosition": 137,
+                    "length": 6,
+                    "sequence": "GAGTTT",
+                    "label": "137insGAGTTT",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  },
+                  {
+                    "type": "insertion",
+                    "position": 151,
+                    "endPosition": 151,
+                    "length": 6,
+                    "sequence": "GAAGAG",
+                    "label": "151insGAAGAG",
+                    "isIntended": false,
+                    "reads": 1,
+                    "pct": 0.004005126561999359
+                  }
+                ]
+              }
             }
           },
           "maxEditPercent": 27.695450176225567,
@@ -177,7 +1158,7 @@
           "refBase": "C",
           "signalReads": 6915,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 6977,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 27.695450176225567,
@@ -191,7 +1172,7 @@
           "refBase": "C",
           "signalReads": 5717,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 5779,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 22.897308554950335,
@@ -205,7 +1186,7 @@
           "refBase": "G",
           "signalReads": 14,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 14,
           "ignoredRegion": false,
           "denominator": 341,
           "percent": 4.105571847507331,
@@ -219,7 +1200,7 @@
           "refBase": "T",
           "signalReads": 1,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 1,
           "ignoredRegion": false,
           "denominator": 38,
           "percent": 2.631578947368421,
@@ -233,7 +1214,7 @@
           "refBase": "C",
           "signalReads": 2,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 2,
           "ignoredRegion": false,
           "denominator": 105,
           "percent": 1.9047619047619049,
@@ -247,7 +1228,7 @@
           "refBase": "T",
           "signalReads": 251,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 251,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 1.005286767061839,
@@ -261,7 +1242,7 @@
           "refBase": "T",
           "signalReads": 187,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 190,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 0.7489586670938801,
@@ -275,7 +1256,7 @@
           "refBase": "T",
           "signalReads": 110,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 111,
           "ignoredRegion": false,
           "denominator": 24961,
           "percent": 0.440687472457033,
@@ -289,7 +1270,7 @@
           "refBase": "T",
           "signalReads": 102,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 111,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 0.4085229093239346,
@@ -303,7 +1284,7 @@
           "refBase": "C",
           "signalReads": 93,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 93,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 0.3724767702659404,
@@ -317,7 +1298,7 @@
           "refBase": "T",
           "signalReads": 90,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 125,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 0.3604613905799423,
@@ -331,7 +1312,7 @@
           "refBase": "C",
           "signalReads": 88,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 88,
           "ignoredRegion": false,
           "denominator": 24959,
           "percent": 0.35257822829440283,
@@ -345,7 +1326,7 @@
           "refBase": "T",
           "signalReads": 86,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 87,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 0.3444408843319449,
@@ -359,7 +1340,7 @@
           "refBase": "A",
           "signalReads": 61,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 64,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 0.2443127202819609,
@@ -373,7 +1354,7 @@
           "refBase": "A",
           "signalReads": 49,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 67,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 0.19625120153796857,
@@ -387,7 +1368,7 @@
           "refBase": "G",
           "signalReads": 45,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 45,
           "ignoredRegion": false,
           "denominator": 24967,
           "percent": 0.18023791404654144,
@@ -401,7 +1382,7 @@
           "refBase": "T",
           "signalReads": 39,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 43,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 0.156199935917975,
@@ -415,7 +1396,7 @@
           "refBase": "A",
           "signalReads": 38,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 42,
           "ignoredRegion": false,
           "denominator": 24967,
           "percent": 0.1522009051948572,
@@ -429,7 +1410,7 @@
           "refBase": "T",
           "signalReads": 38,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 39,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 0.15219480935597565,
@@ -443,7 +1424,7 @@
           "refBase": "A",
           "signalReads": 38,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 54,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 0.15219480935597565,
@@ -457,7 +1438,7 @@
           "refBase": "A",
           "signalReads": 37,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 38,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 0.1481896827939763,
@@ -471,7 +1452,7 @@
           "refBase": "A",
           "signalReads": 36,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 36,
           "ignoredRegion": false,
           "denominator": 24874,
           "percent": 0.14472943635925062,
@@ -485,7 +1466,7 @@
           "refBase": "T",
           "signalReads": 35,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 38,
           "ignoredRegion": false,
           "denominator": 24964,
           "percent": 0.1402018907226406,
@@ -499,7 +1480,7 @@
           "refBase": "C",
           "signalReads": 33,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 34,
           "ignoredRegion": false,
           "denominator": 24964,
           "percent": 0.13219035410991828,
@@ -513,7 +1494,7 @@
           "refBase": "C",
           "signalReads": 33,
           "intendedEditReads": 0,
-          "unwantedEditReads": 0,
+          "unwantedEditReads": 106,
           "ignoredRegion": false,
           "denominator": 24968,
           "percent": 0.13216917654597884,

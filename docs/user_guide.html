@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Amplicon Analyzer v2.1 User Guide</title>
+  <title>Amplicon Analyzer v2.2 User Guide</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230f6f8f'/%3E%3Ctext x='32' y='41' text-anchor='middle' font-family='Arial,sans-serif' font-weight='900' font-size='28' fill='%23ffffff'%3EAA%3C/text%3E%3C/svg%3E">
   <style>
     :root {
@@ -93,13 +93,13 @@
 <body>
   <div class="topbar">
     <div class="topbar-inner">
-      <a href="../index.html">Amplicon Analyzer v2.1</a>
+      <a href="../index.html">Amplicon Analyzer v2.2</a>
       <a class="button" href="../index.html">Open Analyzer</a>
     </div>
   </div>
   <main>
-    <h1>Amplicon Analyzer v2.1 User Guide</h1>
-    <p class="lead">Browser-based &amp; CLI amplicon sequencing pipeline with Gotoh affine-gap alignment, Edgar–Flyvbjerg Bayesian paired-end merging, Base Editing product purity, Prime read-level quantification, control background subtraction, and one-click ZIP export.</p>
+    <h1>Amplicon Analyzer v2.2 User Guide</h1>
+    <p class="lead">Browser-based &amp; CLI amplicon sequencing pipeline with Gotoh affine-gap &amp; Dual-Reference Prime Editing alignment, separate Insertion / Deletion quantification, Edgar–Flyvbjerg Bayesian paired-end merging, Base Editing product purity, control background subtraction, and one-click ZIP export.</p>
 
     <section class="panel">
       <h2>Quick Start</h2>
@@ -127,11 +127,13 @@
     </section>
 
     <section class="panel">
-      <h2>Prime Editing Event-Level &amp; Read-Level Calling</h2>
+      <h2>Prime Editing Intended Insertion / Deletion &amp; Separate Indel Breakdown (v2.2)</h2>
       <p>Define intended edits using either a full <code>prime_edited_amplicon_sequence</code> (forward or reverse strand) or compact edit tokens (e.g. <code>C45T</code>, <code>52insATG</code>, <code>del61-63</code>, <code>61_63del</code>, <code>20_22delinsGGG</code>).</p>
       <ul>
-        <li>Multi-base insertions, deletions, MNPs, and <code>delins</code> are canonicalized into single events (per-position rates never exceed 100%) with automatic reference-base mismatch warnings.</li>
-        <li>When intended edits are configured, the Overview tab and <code>sample_summary.csv</code> report mutually exclusive read-level outcomes across evaluable reads covering all intended loci: <strong>Pure Intended PE</strong>, <strong>Intended + Unwanted</strong>, <strong>Partial (Clean)</strong>, <strong>Partial + Unwanted</strong>, <strong>Unwanted Only</strong>, and <strong>Unedited WT</strong>, with truncated reads tracked separately as <strong>Uncovered</strong>.</li>
+        <li><strong>Dual-Reference Alignment for Large PE Indels &amp; Multi-Base Recodings</strong>: Automatically aligns against both the WT reference and the intended edited amplicon (with exact WT Gotoh score / flank-rescue gating and adjacent <code>D+I</code> collapse), cleanly recovering large intended insertions and deletions (e.g. <code>+1</code> to <code>+300 bp</code>, <code>-1</code> to <code>-300 bp</code>) without flank clipping or shifted-NHEJ miscalling.</li>
+        <li><strong>Live PE Quantification Window (<code>±15 bp</code> default, <code>0 = full amplicon</code>)</strong>: Filters out universal primer-oligo 1-bp deletions and distant SNPs outside the PE window while keeping in-window unwanted indels and substitutions cleanly separated. Reports <strong>Pure Intended PE (Wilson 95% CI)</strong>, <strong>Intended + Unwanted</strong>, <strong>Partial</strong>, <strong>Unwanted Indel Only</strong>, <strong>Any Unwanted Indel</strong> (including co-occurring PE3 nick deletions &amp; scaffold insertions), <strong>Unwanted Sub</strong>, <strong>PE Purity</strong>, <strong>Edit:Indel ratio</strong>, and optional <strong>3' RTT-adjacent pegRNA scaffold readthrough</strong> (e.g. <code>GGCACCGAGTCGGTGC</code>).</li>
+        <li><strong>Separate Deletion &amp; Insertion Analysis</strong>: Switch the heatmap to <strong>Deletion only</strong> or <strong>Insertion only</strong>, inspect the <strong>Insertion &amp; Deletion Read-Level Breakdown</strong> (<code>Pure Del</code>, <code>Pure Ins</code>, <code>Del + Ins</code>, <code>Any Del</code>, <code>Any Ins</code>, <code>Frameshift %</code>, <code>Del:Ins</code>) in Overview, and export the <strong>Prime Editing Efficiency Summary SVG</strong>, mirrored <strong>Deletion vs Insertion Profile SVG</strong>, <strong>Scoped Indel Distribution SVG</strong>, and <code>indel_events_table.csv</code>.</li>
+        <li><strong>Automatic macOS Metadata Filtering</strong>: Uploads containing macOS ZIP artifacts (<code>__MACOSX/</code>, <code>._*.fastqjoin</code>, <code>.DS_Store</code>) or hidden folders are automatically skipped.</li>
       </ul>
     </section>
 
@@ -152,6 +154,8 @@
         <tbody>
           <tr><td><code>&lt;run&gt;_bundle.zip</code></td><td>All CSV tables, JSON summary, per-site SVGs, and Markdown/HTML reports in one download.</td></tr>
           <tr><td><code>sample_summary.csv</code></td><td>Formula-safe Prism/Excel-ready 1-row-per-sample summary including aligned depth, <code>read_limit_reached</code>, target max/mean/indel %, A&gt;G/T&gt;C/C&gt;T/G&gt;A %, bystander max %, top expected edit pos/ref/%, and PE read-level %.</td></tr>
+          <tr><td><code>indel_events_table.csv</code></td><td>Per-sample top deletion &amp; insertion events with position, length, sequence, intended flag, read count, %, and frame class.</td></tr>
+          <tr><td><code>prime_editing_summary.svg/.png</code> &amp; <code>del_ins_profile_*.svg/.png</code></td><td>Multi-sample Prime Editing efficiency stacked bar chart and mirrored Deletion vs Insertion position profile in the <strong>Charts</strong> tab.</td></tr>
           <tr><td><code>allele_report_&lt;site&gt;_&lt;sample&gt;.svg/.png</code></td><td>Alignment-projected allele spectrum figure (handles reverse-strand reads, deletions, and insertion markers accurately).</td></tr>
           <tr><td><code>base_composition_*.svg/.png</code> &amp; <code>indel_distribution_*.svg/.png</code></td><td>Stacked A/C/G/T/Del/Ins chart and signed indel size histogram in the <strong>Charts</strong> tab.</td></tr>
           <tr><td><code>amplicon_run_summary.json</code></td><td>Full reproducibility metadata including engine version, Gotoh alignment parameters, QC settings, and results.</td></tr>

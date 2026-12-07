@@ -8,13 +8,16 @@ import {
   buildAlleleReportSvg,
   buildBaseCompositionSvg,
   buildConversionCsv,
+  buildDelInsProfileSvg,
   buildExpectedEditSummary,
   buildFileGroups,
   buildHtmlReport,
   buildIndelDistributionSvg,
+  buildIndelEventsCsv,
   buildLegacyMutationSummaryCsv,
   buildLegacyPerPositionMutationCsv,
   buildMutationCsv,
+  buildPrimeOutcomeSummarySvg,
   buildQcCsv,
   buildRefIndex,
   buildReport,
@@ -42,6 +45,7 @@ import {
   inferReadRole,
   inferSampleName,
   isFastqName,
+  isHiddenSystemFile,
   normalizeAssayType,
   normalizePattern,
   normalizeReadLimit,
@@ -154,6 +158,7 @@ const state = {
   mutationTargetOnly: false,
   alleleTopN: 12,
   allelePadding: 8,
+  indelScope: 'scoped',
   inspectedCell: null,
   controlSampleBySite: new Map(),
   figureView: { scale: 1, fit: false, dragging: false, dragX: 0, dragY: 0, scrollLeft: 0, scrollTop: 0 }
@@ -376,16 +381,27 @@ function renderAssayFields() {
     els.assayFields.innerHTML = `
       <div class="field">
         <label for="primeEditedSeq">Intended edited amplicon sequence</label>
-        <textarea id="primeEditedSeq" class="compact" spellcheck="false" placeholder="Optional full amplicon sequence after intended PE">${escapeHtml(value('primeEditedSeq', ''))}</textarea>
+        <textarea id="primeEditedSeq" class="compact" spellcheck="false" placeholder="Paste full amplicon after intended PE (supports large insertions &amp; deletions via dual-reference alignment)">${escapeHtml(value('primeEditedSeq', ''))}</textarea>
       </div>
       <div class="field">
-        <label for="primeEdits">Intended edits</label>
+        <label for="primeEdits">Intended edits (optional if edited amplicon pasted)</label>
         <input id="primeEdits" value="${escapeHtml(value('primeEdits', ''))}" placeholder="e.g. C45T, 52insATG, del61-63">
       </div>
-      <div class="field">
-        <label for="primeIgnore">Ignore regions for unwanted calling</label>
-        <input id="primeIgnore" value="${escapeHtml(value('primeIgnore', ''))}" placeholder="e.g. 1-24, 82-110">
+      <div class="inline-grid">
+        <div class="field">
+          <label for="primeWindow">PE quantification window (&plusmn; bp)</label>
+          <input id="primeWindow" type="number" min="0" max="200" step="1" value="${escapeHtml($( 'primeWindow' ) ? $('primeWindow').value : '15')}" title="0 = full amplicon; 10-20 bp ignores distant primer-end indels and distal SNPs">
+        </div>
+        <div class="field">
+          <label for="primeIgnore">Ignore regions</label>
+          <input id="primeIgnore" value="${escapeHtml(value('primeIgnore', ''))}" placeholder="e.g. 1-24, 82-110">
+        </div>
       </div>
+      <div class="field">
+        <label for="primeScaffold">pegRNA scaffold 3&prime; tail or full 5&prime;&rarr;3&prime; scaffold (optional)</label>
+        <input id="primeScaffold" value="${escapeHtml(value('primeScaffold', ''))}" placeholder="e.g. GGCACCGAGTCGGTGC (checks RT scaffold readthrough)">
+      </div>
+      <div id="primePreview" class="hint" style="margin-top:4px;font-weight:700;color:var(--accent);overflow-wrap:anywhere;word-break:break-word"></div>
     `;
   } else {
     els.assayFields.innerHTML = '<p class="hint">Custom mode uses Target positions directly (click bases on the ruler above).</p>';
@@ -406,7 +422,9 @@ function collectAssayValuesFromUi() {
     padding: type === 'tale' ? ($('talePadding')?.value || '0') : '0',
     primeEditedSequence: type === 'prime' ? normalizeSeq($('primeEditedSeq')?.value || '') : '',
     primeEdits: type === 'prime' ? ($('primeEdits')?.value || '') : '',
-    primeIgnore: type === 'prime' ? ($('primeIgnore')?.value || '') : ''
+    primeIgnore: type === 'prime' ? ($('primeIgnore')?.value || '') : '',
+    primeWindow: type === 'prime' ? ($('primeWindow')?.value ?? '15') : '',
+    primeScaffold: type === 'prime' ? normalizeSeq($('primeScaffold')?.value || '') : ''
   };
 }
 
@@ -424,6 +442,8 @@ function applyImportedAssayValues(assayType, values) {
     if ($('primeEditedSeq')) $('primeEditedSeq').value = values.primeEditedSequence || '';
     if ($('primeEdits')) $('primeEdits').value = values.primeEdits || '';
     if ($('primeIgnore')) $('primeIgnore').value = values.primeIgnore || '';
+    if ($('primeWindow')) $('primeWindow').value = values.primeWindow == null ? '15' : String(values.primeWindow).trim();
+    if ($('primeScaffold')) $('primeScaffold').value = values.primeScaffold || '';
   }
 }
 
@@ -550,7 +570,7 @@ function getSiteConfigs(primaryReference) {
             targets: derived.targets,
             targetSource: derived.source,
             targetWarning: derived.warning,
-            signalMode: extra.signalMode || (extra.assayType === 'prime' ? 'unwanted' : primarySettings.signalMode),
+            signalMode: extra.signalMode || (extra.assayType === 'prime' ? 'intended' : primarySettings.signalMode),
             expectedEdit: extra.expectedEdit ? parseExpectedEdit(extra.expectedEdit) : primarySettings.expectedEdit,
             assayDetails: derived.details,
             spacerRegion: derived.spacerRegion,
@@ -565,14 +585,14 @@ function getSiteConfigs(primaryReference) {
   return [primary, ...parseSiteManifest(els.siteManifest.value, primarySettings)];
 }
 
-function renderRefRuler() {
+function renderRefRuler(referenceOverride = null, settingsOverride = null) {
   if (!els.refRuler) return;
-  const reference = normalizeSeq(els.referenceSeq.value);
+  const reference = referenceOverride != null ? referenceOverride : normalizeSeq(els.referenceSeq.value);
   if (!reference.length) {
     els.refRuler.innerHTML = '<span class="hint">Enter a reference sequence to enable interactive target clicking.</span>';
     return;
   }
-  const settings = getSettings(reference);
+  const settings = settingsOverride || getSettings(reference);
   const targets = settings.targets || new Set();
   const details = settings.assayDetails || {};
   const spacerRegion = settings.spacerRegion;
@@ -591,6 +611,7 @@ function renderRefRuler() {
   }
   const intendedSet = primeModel ? primeModel.intendedPositions : new Set();
   const ignoreSet = primeModel ? primeModel.ignorePositions : new Set();
+  const peWindowRange = primeModel ? primeModel.windowRange : null;
 
   let html = `
     <div class="ruler-head">
@@ -600,6 +621,7 @@ function renderRefRuler() {
         ${spacerRegion ? '<span><i class="ruler-dot" style="background:#22c55e"></i>Spacer</span>' : ''}
         ${pamSet.size ? '<span><i class="ruler-dot" style="background:#8b5cf6"></i>PAM</span>' : ''}
         ${taleBindSet.size ? '<span><i class="ruler-dot" style="background:#0ea5e9"></i>TALE</span>' : ''}
+        ${peWindowRange ? `<span><i class="ruler-dot" style="background:#38bdf8"></i>PE ±${peWindowRange.pad}bp</span>` : ''}
         ${intendedSet.size ? '<span><i class="ruler-dot" style="background:#f59e0b"></i>Intended</span>' : ''}
       </span>
     </div>
@@ -612,6 +634,7 @@ function renderRefRuler() {
     if (spacerRegion && pos >= spacerRegion.start && pos <= spacerRegion.end) classes.push('is-spacer');
     if (pamSet.has(pos)) classes.push('is-pam');
     if (taleBindSet.has(pos)) classes.push('is-tale');
+    if (peWindowRange && pos >= peWindowRange.start && pos <= peWindowRange.end) classes.push('is-pe-window');
     if (intendedSet.has(pos)) classes.push('is-intended');
     if (ignoreSet.has(pos)) classes.push('is-ignore');
     const tick = (pos === 1 || pos % 10 === 0) ? String(pos) : '';
@@ -647,13 +670,18 @@ function handleRulerClick(pos, shiftKey) {
 // ---------------------------------------------------------------------------
 
 function fileDisplayName(file) {
-  return file.webkitRelativePath || file.name;
+  return file.webkitRelativePath || file._relativePath || file.name;
 }
 
 function addFiles(fileList) {
   const incoming = Array.from(fileList || []);
   const added = [];
+  let skippedHidden = 0;
   for (const file of incoming) {
+    if (isHiddenSystemFile(file)) {
+      skippedHidden += 1;
+      continue;
+    }
     if (/\.csv$/i.test(file.name)) {
       importSettingCsvFile(file);
       continue;
@@ -668,6 +696,9 @@ function addFiles(fileList) {
       added.push(fileDisplayName(file));
     }
   }
+  if (skippedHidden) {
+    addLog(`Skipped ${skippedHidden} hidden/macOS metadata file(s) (e.g. __MACOSX / ._ files).`, 'info');
+  }
   if (added.length) {
     addLog(`Added ${added.length} FASTQ file(s).`, 'ok');
     setStep('files', ['setup']);
@@ -680,12 +711,12 @@ async function collectFilesFromDataTransfer(dataTransfer) {
   const items = Array.from(dataTransfer?.items || []);
   const files = [];
   const readEntry = (entry) => new Promise((resolve) => {
-    if (entry.isFile) {
-      entry.file((file) => {
-        files.push(file);
-        resolve();
-      }, () => resolve());
-    } else if (entry.isDirectory) {
+    const entryName = entry.name || '';
+    const fullPath = String(entry.fullPath || '').replace(/^\/+/, '');
+    if (entry.isDirectory) {
+      if (/^__macosx$/i.test(entryName) || (entryName.startsWith('.') && entryName !== '.' && entryName !== '..')) {
+        return resolve();
+      }
       const reader = entry.createReader();
       const readAll = () => {
         reader.readEntries(async (entries) => {
@@ -695,6 +726,14 @@ async function collectFilesFromDataTransfer(dataTransfer) {
         }, () => resolve());
       };
       readAll();
+    } else if (entry.isFile) {
+      entry.file((file) => {
+        if (fullPath && !file.webkitRelativePath) {
+          try { file._relativePath = fullPath; } catch { /* ignore */ }
+        }
+        files.push(file);
+        resolve();
+      }, () => resolve());
     } else {
       resolve();
     }
@@ -799,7 +838,22 @@ function renderPreflight() {
     </div>
     ${warnings.length ? `<ul class="warning-list">${warnings.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : ''}
   `;
-  renderRefRuler();
+  const primePreviewEl = $('primePreview');
+  if (primePreviewEl && els.assayType.value === 'prime') {
+    const d = settings.assayDetails || {};
+    if (d.previewText) {
+      const dualTag = settings.primeModel?.editedRef && settings.primeModel.editedRef !== reference ? ' · Dual-Ref active' : '';
+      const primaryRun = state.results?.sites?.find((s) => s.siteId === 'primary') || state.results?.sites?.[0];
+      const alignedEdRef = primaryRun ? (primaryRun.settings._alignedEditedRef ?? '') : null;
+      const curEdRef = settings.primeModel?.editedRef || '';
+      const needsRerun = alignedEdRef != null && curEdRef !== alignedEdRef && Math.abs(curEdRef.length - reference.length) >= 6;
+      primePreviewEl.textContent = `${d.previewText}${dualTag}${needsRerun ? ' (Re-run analysis to re-align with updated edited sequence)' : ''}`;
+    } else {
+      primePreviewEl.textContent = 'Paste intended edited amplicon or enter edits (e.g. 52insATG, del61-63).';
+    }
+  }
+
+  renderRefRuler(reference, settings);
 }
 
 async function importSettingCsvFile(file) {
@@ -811,7 +865,7 @@ async function importSettingCsvFile(file) {
     els.referenceSeq.value = parsed.reference;
     els.assayType.value = parsed.assayType || 'custom';
     if (parsed.signalMode) els.signalMode.value = parsed.signalMode;
-    else if (parsed.assayType === 'prime') els.signalMode.value = 'unwanted';
+    else if (parsed.assayType === 'prime') els.signalMode.value = 'intended';
     renderAssayFields();
     applyImportedAssayValues(parsed.assayType, parsed.assayValues || {});
     els.targets.value = parsed.targets;
@@ -867,6 +921,7 @@ function serializeSiteConfigsForWorker(siteConfigs) {
     reference: sc.reference,
     sampleStart: sc.sampleStart ?? null,
     sampleEnd: sc.sampleEnd ?? null,
+    expectedSampleCount: sc.expectedSampleCount ?? sc.settings.expectedSampleCount ?? null,
     settings: {
       minQ: sc.settings.minQ,
       minBaseQ: sc.settings.minBaseQ,
@@ -878,6 +933,7 @@ function serializeSiteConfigsForWorker(siteConfigs) {
       dropN: sc.settings.dropN,
       autoPair: sc.settings.autoPair,
       minDepth: sc.settings.minDepth,
+      expectedSampleCount: sc.settings.expectedSampleCount ?? null,
       signalMode: sc.settings.signalMode,
       expectedEdit: sc.settings.expectedEdit,
       assayType: sc.settings.assayType,
@@ -1137,6 +1193,9 @@ async function runAnalysis() {
       routingMode,
       sampleRange
     });
+    run.sites.forEach((site) => {
+      site.settings._alignedEditedRef = site.settings.primeModel?.editedRef || '';
+    });
     state.results = run;
     state.selectedSiteId = run.sites[0]?.siteId || '';
     const active = currentSite();
@@ -1172,26 +1231,32 @@ async function runAnalysis() {
 // ---------------------------------------------------------------------------
 
 function applyLiveTargetUpdate() {
-  renderPreflight();
   if (state.results) {
-    const site = currentSite();
-    if (site && site.siteId === 'primary') {
-      const next = getSettings(site.reference);
-      site.settings.targets = next.targets;
-      site.settings.targetSource = next.targetSource;
-      site.settings.targetWarning = next.targetWarning;
-      site.settings.minDepth = next.minDepth;
-      site.settings.assayDetails = next.assayDetails;
-      site.settings.spacerRegion = next.spacerRegion;
-      site.settings.primeModel = next.primeModel;
-      site.samples.forEach((sample) => recomputeSampleSignal(sample, site.settings));
-      site.maxPercent = Math.max(0, ...site.samples.map((s) => s.maxPercent));
+    const primary = state.results.sites.find((s) => s.siteId === 'primary') || state.results.sites[0];
+    if (primary) {
+      const next = getSettings(primary.reference);
+      primary.settings.assayType = next.assayType;
+      if (currentSite()?.siteId === primary.siteId) {
+        primary.settings.signalMode = next.signalMode;
+      }
+      primary.settings.targets = next.targets;
+      primary.settings.targetSource = next.targetSource;
+      primary.settings.targetWarning = next.targetWarning;
+      primary.settings.minDepth = next.minDepth;
+      primary.settings.assayDetails = next.assayDetails;
+      primary.settings.spacerRegion = next.spacerRegion;
+      primary.settings.primeModel = next.primeModel;
+      primary.samples.forEach((sample) => recomputeSampleSignal(sample, primary.settings));
+      primary.maxPercent = Math.max(0, ...primary.samples.map((s) => s.maxPercent));
       syncRunDerivedRows();
     }
+    renderPreflight();
     renderSummary();
     renderGuardrails();
     renderFigure();
     renderTab();
+  } else {
+    renderPreflight();
   }
   scheduleAutosave();
 }
@@ -1546,19 +1611,59 @@ function renderOverviewTab() {
   const expectedSummary = buildExpectedEditSummary(site, labelFor);
   const beSamples = site.samples.filter((s) => s.qc.baseEditPurity);
   const peSamples = site.samples.filter((s) => s.qc.primeSummary);
+  const peHasScaffold = peSamples.some((s) => s.qc.primeSummary?.hasScaffoldCheck);
+  const peFirstWin = peSamples[0]?.qc?.primeSummary?.windowRange || null;
+  const peWinTag = peFirstWin
+    ? `Window ${peFirstWin.start}–${peFirstWin.end} bp (±${peFirstWin.pad} bp)`
+    : 'Full amplicon';
 
   const peRowsHtml = peSamples.map((s) => {
     const pe = s.qc.primeSummary;
+    const ratioTxt = pe.editToIndelRatio != null
+      ? `${pe.editToIndelRatio >= 100 ? '>99' : pe.editToIndelRatio.toFixed(1)}x`
+      : (pe.pureIntendedReads > 0 ? '∞' : '--');
+    const partialTotalPct = (pe.partialIntendedPct || 0) + (pe.partialIntendedWithUnwantedPct || 0);
+    const partialTotalReads = (pe.partialIntendedReads || 0) + (pe.partialIntendedWithUnwantedReads || 0);
+    const anyUnwIndelPct = pe.anyUnwantedIndelPct ?? pe.unwantedIndelPct ?? 0;
+    const anyUnwIndelReads = pe.anyUnwantedIndelReads ?? pe.unwantedIndelReads ?? 0;
     return `
       <tr>
         <td><strong>${escapeHtml(labelFor(s.sample))}</strong></td>
-        <td>${formatPct(pe.pureIntendedPct, 2)}% <span class="mono">(${formatInt(pe.pureIntendedReads)})</span></td>
+        <td><strong>${formatPct(pe.pureIntendedPct, 2)}%</strong> <span class="mono">(${formatPct(pe.pureIntendedCiLow, 1)}–${formatPct(pe.pureIntendedCiHigh, 1)}%, ${formatInt(pe.pureIntendedReads)})</span></td>
         <td>${formatPct(pe.intendedWithUnwantedPct, 2)}% <span class="mono">(${formatInt(pe.intendedWithUnwantedReads)})</span></td>
-        <td>${formatPct(pe.partialIntendedPct, 2)}% <span class="mono">(${formatInt(pe.partialIntendedReads)})</span></td>
-        <td>${formatPct(pe.partialIntendedWithUnwantedPct || 0, 2)}% <span class="mono">(${formatInt(pe.partialIntendedWithUnwantedReads || 0)})</span></td>
-        <td>${formatPct(pe.unwantedOnlyPct, 2)}% <span class="mono">(${formatInt(pe.unwantedOnlyReads)})</span></td>
+        <td>${formatPct(partialTotalPct, 2)}% <span class="mono">(${formatInt(partialTotalReads)})</span></td>
+        <td>${formatPct(pe.unwantedIndelPct, 2)}% <span class="mono">(${formatInt(pe.unwantedIndelReads)})</span></td>
+        <td><strong>${formatPct(anyUnwIndelPct, 2)}%</strong> <span class="mono">(${formatInt(anyUnwIndelReads)})</span></td>
+        <td>${formatPct(pe.unwantedSubPct, 2)}% <span class="mono">(${formatInt(pe.unwantedSubReads)})</span></td>
+        <td><strong>${formatPct(pe.pePurityPct, 1)}%</strong> <span class="mono">(${ratioTxt})</span></td>
+        ${peHasScaffold ? `<td>${formatPct(pe.scaffoldIncorpPct || 0, 2)}% <span class="mono">(${formatInt(pe.scaffoldIncorpReads || 0)})</span></td>` : ''}
         <td>${formatPct(pe.uneditedPct, 2)}% <span class="mono">(${formatInt(pe.uneditedReads)})</span></td>
         <td><span class="mono">${formatInt(pe.uncoveredReads || 0)} / ${formatInt(pe.evaluableReads ?? pe.alignedReads)}</span></td>
+      </tr>
+    `;
+  }).join('');
+
+  const indelSamples = site.samples.filter((s) => s.qc.indelSummary);
+  const indelScopeKey = state.indelScope === 'full' ? 'full' : 'scoped';
+  const indelScopeLabel = indelScopeKey === 'full'
+    ? 'Full amplicon'
+    : (indelSamples[0]?.qc?.indelSummary?.scopeLabel || 'Scoped window');
+  const indelRowsHtml = indelSamples.map((s) => {
+    const ind = s.qc.indelSummary[indelScopeKey] || s.qc.indelSummary.full;
+    const diRatio = ind.delToInsRatio != null
+      ? `${ind.delToInsRatio >= 100 ? '>99' : ind.delToInsRatio.toFixed(2)}`
+      : (ind.anyDeletionReads > 0 ? '∞' : '--');
+    return `
+      <tr>
+        <td><strong>${escapeHtml(labelFor(s.sample))}</strong></td>
+        <td>${formatPct(ind.pureDeletionPct, 2)}% <span class="mono">(${formatInt(ind.pureDeletionReads)})</span></td>
+        <td>${formatPct(ind.pureInsertionPct, 2)}% <span class="mono">(${formatInt(ind.pureInsertionReads)})</span></td>
+        <td>${formatPct(ind.complexDelInsPct, 2)}% <span class="mono">(${formatInt(ind.complexDelInsReads)})</span></td>
+        <td><strong>${formatPct(ind.anyDeletionPct, 2)}%</strong> <span class="mono">(${formatInt(ind.anyDeletionReads)})</span></td>
+        <td><strong>${formatPct(ind.anyInsertionPct, 2)}%</strong> <span class="mono">(${formatInt(ind.anyInsertionReads)})</span></td>
+        <td><strong>${formatPct(ind.anyIndelPct, 2)}%</strong> <span class="mono">(${formatInt(ind.anyIndelReads)})</span></td>
+        <td>${formatPct(ind.frameshiftOfIndelPct, 1)}% <span class="mono">(${formatInt(ind.frameshiftReads)})</span></td>
+        <td><span class="mono">${diRatio}</span></td>
       </tr>
     `;
   }).join('');
@@ -1638,13 +1743,31 @@ function renderOverviewTab() {
 
     ${peSamples.length ? `
     <div class="section-toolbar">
-      <h3>Prime Editing Read-Level Classification</h3>
+      <h3>Prime Editing Read-Level Classification <span class="badge info">${escapeHtml(peWinTag)}</span></h3>
       <button class="btn sm" id="copyPeBtn" type="button">Copy for Excel / Prism</button>
     </div>
     <div class="table-scroll" style="margin-bottom:12px">
       <table>
-        <thead><tr><th>sample</th><th>pure intended PE</th><th>intended + unwanted</th><th>partial (clean)</th><th>partial + unwanted</th><th>unwanted only</th><th>unedited WT</th><th>uncovered / eval</th></tr></thead>
+        <thead><tr><th>sample</th><th>pure intended PE (95% CI)</th><th>intended + unwanted</th><th>partial</th><th>unwanted indel only</th><th>any unwanted indel</th><th>unwanted sub</th><th>PE purity (Edit:Indel)</th>${peHasScaffold ? '<th>scaffold incorp</th>' : ''}<th>unedited WT</th><th>uncovered / eval</th></tr></thead>
         <tbody>${peRowsHtml}</tbody>
+      </table>
+    </div>` : ''}
+
+    ${indelSamples.length ? `
+    <div class="section-toolbar">
+      <h3>Insertion &amp; Deletion Read-Level Breakdown <span class="badge info">${escapeHtml(indelScopeLabel)}</span></h3>
+      <div class="btns">
+        <select id="overviewIndelScope" class="toolbar-select" aria-label="Indel breakdown scope">
+          <option value="scoped" ${indelScopeKey === 'scoped' ? 'selected' : ''}>Target / PE window</option>
+          <option value="full" ${indelScopeKey === 'full' ? 'selected' : ''}>Full amplicon</option>
+        </select>
+        <button class="btn sm" id="copyIndelBreakdownBtn" type="button">Copy for Excel / Prism</button>
+      </div>
+    </div>
+    <div class="table-scroll" style="margin-bottom:12px">
+      <table>
+        <thead><tr><th>sample</th><th>pure del</th><th>pure ins</th><th>del + ins</th><th>any del</th><th>any ins</th><th>total indel</th><th>frameshift (% indels)</th><th>del:ins</th></tr></thead>
+        <tbody>${indelRowsHtml}</tbody>
       </table>
     </div>` : ''}
 
@@ -1694,13 +1817,66 @@ function renderOverviewTab() {
   `;
 
   if ($('copyPeBtn')) {
-    $('copyPeBtn').onclick = () => copyTsv(
-      ['sample', 'pure_intended_pct', 'pure_intended_reads', 'intended_with_unwanted_pct', 'partial_clean_pct', 'partial_with_unwanted_pct', 'unwanted_only_pct', 'unedited_wt_pct', 'uncovered_reads', 'evaluable_reads'],
-      peSamples.map((s) => {
-        const pe = s.qc.primeSummary;
-        return [labelFor(s.sample), pe.pureIntendedPct.toFixed(3), pe.pureIntendedReads, pe.intendedWithUnwantedPct.toFixed(3), pe.partialIntendedPct.toFixed(3), (pe.partialIntendedWithUnwantedPct || 0).toFixed(3), pe.unwantedOnlyPct.toFixed(3), pe.uneditedPct.toFixed(3), pe.uncoveredReads || 0, pe.evaluableReads ?? pe.alignedReads];
+    $('copyPeBtn').onclick = () => {
+      const headers = ['sample', 'pure_intended_pct', 'ci95_low_pct', 'ci95_high_pct', 'pure_intended_reads', 'intended_with_unwanted_pct', 'partial_pct', 'unwanted_indel_only_pct', 'unwanted_indel_only_reads', 'any_unwanted_indel_pct', 'any_unwanted_indel_reads', 'unwanted_sub_pct', 'pe_purity_vs_indel_pct', 'edit_to_indel_ratio'];
+      if (peHasScaffold) headers.push('scaffold_incorp_pct', 'scaffold_incorp_reads');
+      headers.push('unedited_wt_pct', 'uncovered_reads', 'evaluable_reads');
+      copyTsv(
+        headers,
+        peSamples.map((s) => {
+          const pe = s.qc.primeSummary;
+          const partialPct = (pe.partialIntendedPct || 0) + (pe.partialIntendedWithUnwantedPct || 0);
+          const row = [
+            labelFor(s.sample),
+            pe.pureIntendedPct.toFixed(3),
+            (pe.pureIntendedCiLow ?? 0).toFixed(3),
+            (pe.pureIntendedCiHigh ?? 0).toFixed(3),
+            pe.pureIntendedReads,
+            pe.intendedWithUnwantedPct.toFixed(3),
+            partialPct.toFixed(3),
+            (pe.unwantedIndelPct ?? 0).toFixed(3),
+            pe.unwantedIndelReads ?? 0,
+            (pe.anyUnwantedIndelPct ?? pe.unwantedIndelPct ?? 0).toFixed(3),
+            pe.anyUnwantedIndelReads ?? pe.unwantedIndelReads ?? 0,
+            (pe.unwantedSubPct ?? 0).toFixed(3),
+            (pe.pePurityPct ?? 0).toFixed(2),
+            pe.editToIndelRatio != null ? pe.editToIndelRatio.toFixed(3) : ''
+          ];
+          if (peHasScaffold) row.push((pe.scaffoldIncorpPct ?? 0).toFixed(3), pe.scaffoldIncorpReads ?? 0);
+          row.push(pe.uneditedPct.toFixed(3), pe.uncoveredReads || 0, pe.evaluableReads ?? pe.alignedReads);
+          return row;
+        }),
+        $('copyPeBtn')
+      );
+    };
+  }
+  if ($('overviewIndelScope')) {
+    $('overviewIndelScope').onchange = (e) => {
+      state.indelScope = e.target.value === 'full' ? 'full' : 'scoped';
+      renderOverviewTab();
+    };
+  }
+  if ($('copyIndelBreakdownBtn') && indelSamples.length) {
+    $('copyIndelBreakdownBtn').onclick = () => copyTsv(
+      ['sample', 'scope', 'pure_del_pct', 'pure_del_reads', 'pure_ins_pct', 'pure_ins_reads', 'del_ins_pct', 'any_del_pct', 'any_ins_pct', 'total_indel_pct', 'frameshift_of_indel_pct', 'del_to_ins_ratio'],
+      indelSamples.map((s) => {
+        const ind = s.qc.indelSummary[indelScopeKey] || s.qc.indelSummary.full;
+        return [
+          labelFor(s.sample),
+          indelScopeLabel,
+          ind.pureDeletionPct.toFixed(3),
+          ind.pureDeletionReads,
+          ind.pureInsertionPct.toFixed(3),
+          ind.pureInsertionReads,
+          ind.complexDelInsPct.toFixed(3),
+          ind.anyDeletionPct.toFixed(3),
+          ind.anyInsertionPct.toFixed(3),
+          ind.anyIndelPct.toFixed(3),
+          ind.frameshiftOfIndelPct.toFixed(2),
+          ind.delToInsRatio != null ? ind.delToInsRatio.toFixed(3) : ''
+        ];
       }),
-      $('copyPeBtn')
+      $('copyIndelBreakdownBtn')
     );
   }
   if ($('copyExpectedBtn') && expectedSummary) {
@@ -1781,6 +1957,9 @@ function renderQcTab() {
 
 function renderMutationTab() {
   const site = currentSite();
+  if (state.mutationFilterSample && !site.samples.some((s) => s.sample === state.mutationFilterSample)) {
+    state.mutationFilterSample = '';
+  }
   const sampleOptions = ['<option value="">All samples</option>', ...site.samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${state.mutationFilterSample === s.sample ? 'selected' : ''}>${escapeHtml(labelFor(s.sample))}</option>`)].join('');
   const targets = site.settings.targets || new Set();
   const filtered = site.mutationRows.filter((row) => {
@@ -1899,29 +2078,94 @@ function renderChartsTab() {
     state.selectedSample = samples[0] ? samples[0].sample : '';
   }
   const current = samples.find((s) => s.sample === state.selectedSample);
+  const scopeKey = state.indelScope === 'full' ? 'full' : 'scoped';
   const options = samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${s.sample === state.selectedSample ? 'selected' : ''}>${escapeHtml(labelFor(s.sample))}</option>`).join('');
+  const peSummarySvg = buildPrimeOutcomeSummarySvg(site, { labelFor });
+  const delInsSvg = current ? buildDelInsProfileSvg(site, current, { labelFor }) : '';
   const baseCompSvg = current ? buildBaseCompositionSvg(site, current, { labelFor }) : '';
-  const indelSvg = current ? buildIndelDistributionSvg(site, current, { labelFor }) : '';
+  const indelSvg = current ? buildIndelDistributionSvg(site, current, { labelFor, scope: scopeKey }) : '';
+
+  const indBucket = current?.qc?.indelSummary ? (current.qc.indelSummary[scopeKey] || current.qc.indelSummary.full) : null;
+  const indScopeName = scopeKey === 'full' ? 'Full amplicon' : (current?.qc?.indelSummary?.scopeLabel || 'Scoped window');
+  const renderEventRows = (events, emptyMsg) => (events && events.length
+    ? events.map((ev) => `<tr><td class="mono"><strong>${escapeHtml(ev.label)}</strong>${ev.isIntended ? ' <span class="badge good">Intended</span>' : ''}</td><td>${ev.type === 'deletion' ? `-${ev.length}` : `+${ev.length}`} bp</td><td>${formatInt(ev.reads)}</td><td><strong>${formatPct(ev.pct, 2)}%</strong></td></tr>`).join('')
+    : `<tr><td colspan="4" class="hint">${emptyMsg}</td></tr>`);
 
   els.tabBody.innerHTML = `
+    ${peSummarySvg ? `
     <div class="section-toolbar">
-      <select id="chartsSampleSelect" class="toolbar-select">${options}</select>
+      <h3>Prime Editing Efficiency Summary</h3>
       <div class="btns">
+        <button class="btn sm green" id="peSummarySvgBtn" type="button">PE Summary SVG</button>
+        <button class="btn sm green" id="peSummaryPngBtn" type="button">PE Summary PNG</button>
+      </div>
+    </div>
+    <div class="svg-preview-box">${peSummarySvg}</div>` : ''}
+    <div class="section-toolbar">
+      <div class="btns">
+        <select id="chartsSampleSelect" class="toolbar-select">${options}</select>
+        <select id="chartsIndelScope" class="toolbar-select" aria-label="Indel chart scope">
+          <option value="scoped" ${scopeKey === 'scoped' ? 'selected' : ''}>Indels: Target / PE window</option>
+          <option value="full" ${scopeKey === 'full' ? 'selected' : ''}>Indels: Full amplicon</option>
+        </select>
+      </div>
+      <div class="btns">
+        <button class="btn sm green" id="delInsSvgBtn" type="button">Del/Ins SVG</button>
+        <button class="btn sm green" id="delInsPngBtn" type="button">Del/Ins PNG</button>
         <button class="btn sm green" id="baseCompSvgBtn" type="button">Base Comp SVG</button>
         <button class="btn sm green" id="baseCompPngBtn" type="button">Base Comp PNG</button>
         <button class="btn sm green" id="indelSvgBtn" type="button">Indel Dist SVG</button>
         <button class="btn sm green" id="indelPngBtn" type="button">Indel Dist PNG</button>
       </div>
     </div>
+    <div class="svg-preview-box">${delInsSvg || '<p class="hint">No deletion/insertion profile data available.</p>'}</div>
     <div class="svg-preview-box">${baseCompSvg || '<p class="hint">No position data available.</p>'}</div>
     <div class="svg-preview-box">${indelSvg || '<p class="hint">No indel distribution data available.</p>'}</div>
+    ${indBucket ? `
+    <div class="section-toolbar" style="margin-top:12px">
+      <h3>Top Deletion &amp; Insertion Events — ${escapeHtml(labelFor(current.sample))} <span class="badge info">${escapeHtml(indScopeName)}</span></h3>
+      <button class="btn sm" id="copyIndelEventsBtn" type="button">Copy for Excel / Prism</button>
+    </div>
+    <div class="inline-grid">
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>top deletions</th><th>size</th><th>reads</th><th>% aligned</th></tr></thead>
+          <tbody>${renderEventRows(indBucket.topDeletions, 'No deletions in scope.')}</tbody>
+        </table>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>top insertions</th><th>size</th><th>reads</th><th>% aligned</th></tr></thead>
+          <tbody>${renderEventRows(indBucket.topInsertions, 'No insertions in scope.')}</tbody>
+        </table>
+      </div>
+    </div>` : ''}
   `;
 
+  if ($('peSummarySvgBtn')) {
+    $('peSummarySvgBtn').onclick = () => peSummarySvg && download(`prime_editing_summary_${safeFileName(site.siteName)}.svg`, peSummarySvg, 'image/svg+xml;charset=utf-8');
+  }
+  if ($('peSummaryPngBtn')) {
+    $('peSummaryPngBtn').onclick = () => peSummarySvg && exportSvgStringAsPng(peSummarySvg, `prime_editing_summary_${safeFileName(site.siteName)}.png`);
+  }
   $('chartsSampleSelect').onchange = (e) => { state.selectedSample = e.target.value; renderChartsTab(); };
+  $('chartsIndelScope').onchange = (e) => { state.indelScope = e.target.value === 'full' ? 'full' : 'scoped'; renderChartsTab(); };
+  $('delInsSvgBtn').onclick = () => current && delInsSvg && download(`del_ins_profile_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.svg`, delInsSvg, 'image/svg+xml;charset=utf-8');
+  $('delInsPngBtn').onclick = () => current && delInsSvg && exportSvgStringAsPng(delInsSvg, `del_ins_profile_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.png`);
   $('baseCompSvgBtn').onclick = () => current && baseCompSvg && download(`base_composition_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.svg`, baseCompSvg, 'image/svg+xml;charset=utf-8');
   $('baseCompPngBtn').onclick = () => current && baseCompSvg && exportSvgStringAsPng(baseCompSvg, `base_composition_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.png`);
   $('indelSvgBtn').onclick = () => current && indelSvg && download(`indel_distribution_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.svg`, indelSvg, 'image/svg+xml;charset=utf-8');
   $('indelPngBtn').onclick = () => current && indelSvg && exportSvgStringAsPng(indelSvg, `indel_distribution_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.png`);
+  if ($('copyIndelEventsBtn') && indBucket) {
+    $('copyIndelEventsBtn').onclick = () => {
+      const combined = [...(indBucket.topDeletions || []), ...(indBucket.topInsertions || [])].sort((a, b) => b.reads - a.reads);
+      copyTsv(
+        ['sample', 'scope', 'type', 'event', 'position', 'end_position', 'length_bp', 'sequence', 'is_intended', 'reads', 'pct_of_aligned'],
+        combined.map((ev) => [labelFor(current.sample), indScopeName, ev.type, ev.label, ev.position, ev.endPosition, ev.length, ev.sequence, ev.isIntended ? 'yes' : 'no', ev.reads, ev.pct.toFixed(4)]),
+        $('copyIndelEventsBtn')
+      );
+    };
+  }
 }
 
 function renderSamplesTab() {
@@ -1965,6 +2209,7 @@ function renderSamplesTab() {
 }
 
 function renderExportTab() {
+  const hasPe = Boolean(currentSite()?.samples?.some((s) => s.qc.primeSummary));
   els.tabBody.innerHTML = `
     <div class="export-section">
       <h3>Complete Bundle</h3>
@@ -1980,6 +2225,7 @@ function renderExportTab() {
         <button class="btn green" data-export="svg" type="button">Full heatmap SVG</button>
         <button class="btn green" data-export="png" type="button">Full heatmap PNG</button>
         <button class="btn green" data-export="visible-png" type="button">Visible viewport PNG</button>
+        ${hasPe ? '<button class="btn green" data-export="prime-svg" type="button">Prime efficiency SVG</button>' : ''}
       </div>
     </div>
     <div class="export-section">
@@ -1989,6 +2235,7 @@ function renderExportTab() {
         <button class="btn" data-export="target" type="button">Target-window CSV</button>
         <button class="btn" data-export="conversion" type="button">Substitution matrix</button>
         <button class="btn" data-export="allele" type="button">Allele-spectrum CSV</button>
+        <button class="btn" data-export="indel-events" type="button">Indel events CSV</button>
         <button class="btn" data-export="legacy-summary" type="button">summary.mutations.csv</button>
         <button class="btn" data-export="legacy-per-pos" type="button">summary.nonX_per_pos.mutations.csv</button>
         <button class="btn" data-export="qc" type="button">QC CSV</button>
@@ -1997,7 +2244,7 @@ function renderExportTab() {
         <button class="btn" data-export="html-report" type="button">HTML report</button>
       </div>
     </div>
-    <p class="hint">ZIP archive packages all processed tables, per-site heatmaps, JSON summary, and Markdown/HTML reports in one download.</p>
+    <p class="hint">ZIP archive packages all processed tables, indel events, per-site heatmaps, Prime efficiency SVGs (when active), JSON summary, and Markdown/HTML reports in one download.</p>
   `;
 }
 
@@ -2060,7 +2307,8 @@ function exportVisiblePng() {
     labelFor,
     sortByMax: state.sortByMax,
     cropMode: els.cropSelect?.value || 'full',
-    scaleMax: Number(els.scaleSelect?.value ?? 50)
+    scaleMax: Number(els.scaleSelect?.value ?? 50),
+    controlSample: currentControlSample(site) || undefined
   }) : '';
   if (!svgElement || !svg) return;
   const naturalWidth = Number(svgElement.getAttribute('width')) || 1200;
@@ -2077,10 +2325,10 @@ function exportVisiblePng() {
     addLog('No visible heatmap area is available to save.', 'warn');
     return;
   }
-  const sx = (left - svgRect.left) / svgRect.width * naturalWidth;
-  const sy = (top - svgRect.top) / svgRect.height * naturalHeight;
-  const sw = visibleW / svgRect.width * naturalWidth;
-  const sh = visibleH / svgRect.height * naturalHeight;
+  const sx = Math.max(0, Math.min(naturalWidth - 1, (left - svgRect.left) / svgRect.width * naturalWidth));
+  const sy = Math.max(0, Math.min(naturalHeight - 1, (top - svgRect.top) / svgRect.height * naturalHeight));
+  const sw = Math.max(1, Math.min(naturalWidth - sx, visibleW / svgRect.width * naturalWidth));
+  const sh = Math.max(1, Math.min(naturalHeight - sy, visibleH / svgRect.height * naturalHeight));
   const target = computePngCanvasSize(sw, sh, 2);
   const image = new Image();
   const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
@@ -2114,30 +2362,50 @@ function buildAllResultsZipEntries(run) {
   const sites = getRunSites(run);
   const usedSvgNames = new Set();
   const svgEntries = [];
-  sites.forEach((site) => {
-    const svg = buildSvgFigure(site, { ...figOpts, controlSample: currentControlSample(site) || undefined });
-    if (!svg) return;
-    let fileName = sites.length > 1 ? `amplicon_mutation_heatmap_${safeFileName(site.siteName)}.svg` : 'amplicon_mutation_heatmap.svg';
-    if (usedSvgNames.has(fileName)) {
+  const primeSvgNames = [];
+  const allocSvgName = (baseName) => {
+    let fileName = baseName;
+    if (usedSvgNames.has(fileName.toLowerCase())) {
       let c = 2;
       const stem = fileName.slice(0, -4);
-      while (usedSvgNames.has(`${stem}_${c}.svg`)) c += 1;
+      while (usedSvgNames.has(`${stem}_${c}.svg`.toLowerCase())) c += 1;
       fileName = `${stem}_${c}.svg`;
     }
-    usedSvgNames.add(fileName);
-    svgEntries.push({ name: fileName, data: svg });
+    usedSvgNames.add(fileName.toLowerCase());
+    return fileName;
+  };
+  sites.forEach((site) => {
+    const svg = buildSvgFigure(site, { ...figOpts, controlSample: currentControlSample(site) || undefined });
+    if (svg) {
+      const fileName = allocSvgName(sites.length > 1 ? `amplicon_mutation_heatmap_${safeFileName(site.siteName)}.svg` : 'amplicon_mutation_heatmap.svg');
+      svgEntries.push({ name: fileName, data: svg });
+    }
+    const peSvg = buildPrimeOutcomeSummarySvg(site, { labelFor });
+    if (peSvg) {
+      const peFileName = allocSvgName(sites.length > 1 ? `prime_editing_summary_${safeFileName(site.siteName)}.svg` : 'prime_editing_summary.svg');
+      primeSvgNames.push(peFileName);
+      svgEntries.push({ name: peFileName, data: peSvg });
+    }
   });
-  const figureSvgs = svgEntries.map((e) => e.name);
+  const figureSvgs = svgEntries.filter((e) => !primeSvgNames.includes(e.name)).map((e) => e.name);
+  const summaryOutputs = {
+    figureSvg: figureSvgs[0] || 'amplicon_mutation_heatmap.svg',
+    figureSvgs,
+    indelEventsTable: 'indel_events_table.csv',
+    figurePng: null
+  };
+  if (primeSvgNames.length) summaryOutputs.primeSummarySvgs = primeSvgNames;
   const entries = [
     { name: 'sample_summary.csv', data: buildSampleSummaryCsv(run, labelFor) },
     { name: 'processed_mutation_table.csv', data: buildMutationCsv(run, labelFor) },
     { name: 'target_window_table.csv', data: buildTargetCsv(run, labelFor) },
     { name: 'substitution_matrix.csv', data: buildConversionCsv(run, labelFor) },
     { name: 'allele_spectrum_table.csv', data: buildAlleleCsv(run, labelFor) },
+    { name: 'indel_events_table.csv', data: buildIndelEventsCsv(run, labelFor, state.indelScope) },
     { name: 'summary.mutations.csv', data: buildLegacyMutationSummaryCsv(run) },
     { name: 'summary.nonX_per_pos.mutations.csv', data: buildLegacyPerPositionMutationCsv(run) },
     { name: 'qc_read_counts.csv', data: buildQcCsv(run, labelFor) },
-    { name: 'amplicon_run_summary.json', data: buildSummaryJson(run, active, labelFor, { outputs: { figureSvg: figureSvgs[0] || 'amplicon_mutation_heatmap.svg', figureSvgs, figurePng: null } }) },
+    { name: 'amplicon_run_summary.json', data: buildSummaryJson(run, active, labelFor, { outputs: summaryOutputs }) },
     { name: 'amplicon_run_report.md', data: buildReport(run, active, labelFor) },
     { name: 'amplicon_run_report.html', data: buildHtmlReport(run, active, { ...figOpts, controlSample: currentControlSample(active) || undefined }) },
     ...svgEntries
@@ -2176,6 +2444,9 @@ function exportByKind(kind) {
     if (svg) exportSvgStringAsPng(svg, 'amplicon_mutation_heatmap.png');
   } else if (kind === 'visible-png') {
     exportVisiblePng();
+  } else if (kind === 'prime-svg') {
+    const svg = buildPrimeOutcomeSummarySvg(active, { labelFor });
+    if (svg) download(`prime_editing_summary_${safeFileName(active.siteName)}.svg`, svg, 'image/svg+xml;charset=utf-8');
   } else if (kind === 'sample-summary') {
     download('sample_summary.csv', buildSampleSummaryCsv(run, labelFor), 'text/csv;charset=utf-8');
   } else if (kind === 'mutation') {
@@ -2186,6 +2457,8 @@ function exportByKind(kind) {
     download('substitution_matrix.csv', buildConversionCsv(run, labelFor), 'text/csv;charset=utf-8');
   } else if (kind === 'allele') {
     download('allele_spectrum_table.csv', buildAlleleCsv(run, labelFor), 'text/csv;charset=utf-8');
+  } else if (kind === 'indel-events') {
+    download('indel_events_table.csv', buildIndelEventsCsv(run, labelFor, state.indelScope), 'text/csv;charset=utf-8');
   } else if (kind === 'legacy-summary') {
     download('summary.mutations.csv', buildLegacyMutationSummaryCsv(run), 'text/csv;charset=utf-8');
   } else if (kind === 'legacy-per-pos') {
@@ -2400,7 +2673,9 @@ function copySettings() {
     minCoverage: settings.minCoverage,
     autoPair: settings.autoPair,
     signalMode: settings.signalMode,
-    expectedEdit: settings.expectedEdit
+    expectedEdit: settings.expectedEdit,
+    primeWindow: settings.primeModel ? (settings.primeModel.windowPad || 0) : null,
+    primeScaffold: settings.primeModel ? (settings.primeModel.scaffoldSeq || '') : ''
   }, null, 2);
   navigator.clipboard?.writeText(text).then(() => addLog('Settings JSON copied to clipboard.', 'ok')).catch(() => addLog('Clipboard copy failed.', 'warn'));
 }
@@ -2517,6 +2792,7 @@ function bindEvents() {
   $('targetCsvBtn').onclick = () => exportByKind('target');
   $('conversionCsvBtn').onclick = () => exportByKind('conversion');
   $('alleleCsvBtn').onclick = () => exportByKind('allele');
+  if ($('indelEventsCsvBtn')) $('indelEventsCsvBtn').onclick = () => exportByKind('indel-events');
   $('legacySummaryCsvBtn').onclick = () => exportByKind('legacy-summary');
   $('legacyPerPosCsvBtn').onclick = () => exportByKind('legacy-per-pos');
   $('qcCsvBtn').onclick = () => exportByKind('qc');
@@ -2529,6 +2805,7 @@ function bindEvents() {
     state.selectedSiteId = e.target.value;
     const site = currentSite();
     state.selectedSample = site?.samples[0]?.sample || '';
+    state.mutationFilterSample = '';
     state.inspectedCell = null;
     syncControlsToActiveSite();
     renderSummary();
@@ -2571,17 +2848,20 @@ function bindEvents() {
 
   els.assayType.onchange = () => {
     els.targets.dataset.manualOverride = '';
-    if (els.assayType.value === 'prime') els.signalMode.value = 'unwanted';
+    if (['cas', 'tale', 'prime'].includes(els.assayType.value)) els.targets.value = '';
+    if (els.assayType.value === 'prime') els.signalMode.value = 'intended';
     renderAssayFields();
     onLiveTargetUpdate();
   };
-  els.assayFields.addEventListener('input', (e) => {
+  const onAssayFieldChange = (e) => {
     if (e.target && ['casSpacer', 'casPam', 'casWindow'].includes(e.target.id)) {
       els.targets.dataset.manualOverride = '';
       if (els.assayType.value === 'cas') els.targets.value = '';
     }
     onLiveTargetUpdate();
-  });
+  };
+  els.assayFields.addEventListener('input', onAssayFieldChange);
+  els.assayFields.addEventListener('change', onAssayFieldChange);
   els.referenceSeq.oninput = onLiveTargetUpdate;
   els.targets.oninput = () => {
     els.targets.dataset.manualOverride = els.targets.value.trim() ? '1' : '';

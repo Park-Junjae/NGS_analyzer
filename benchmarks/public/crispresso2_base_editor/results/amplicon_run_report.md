@@ -1,7 +1,7 @@
 # CRISPResso2 EMX1 Base Editor Public FASTQ Benchmark
 
-- Engine version: Amplicon Analyzer v2.1.0
-- Created: 2026-11-25 04:58:06
+- Engine version: Amplicon Analyzer v2.2.0
+- Created: 2026-12-07 12:32:41
 - Sites: 1
 - Sample-site analyses: 1
 - QC-passed reads across site analyses: 25000
@@ -36,6 +36,12 @@
 | site | sample | edit | pure expected | expected + byproduct | byproduct only | product purity |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | Primary site | emx1_base_editor | C>T | 26.51% (6619) | 0.85% (211) | 1.45% (361) | 92.05% |
+
+## Insertion & Deletion Read-Level Breakdown
+
+| site | sample | scope | pure deletion | pure insertion | del + ins | total indel | frameshift (% of indels) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Primary site | emx1_base_editor | Target window ±5 bp (130–149 bp) | 0.43% (107) | 0.10% (26) | 0.01% (3) | 0.54% (136) | 58.1% |
 
 ## Sample Summary
 

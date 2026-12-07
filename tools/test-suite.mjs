@@ -15,11 +15,15 @@ import {
   buildAlleleCsv,
   buildAlleleReportSvg,
   buildBaseCompositionSvg,
+  buildDelInsProfileSvg,
   buildFileGroups,
   buildHtmlReport,
   buildIndelDistributionSvg,
+  buildIndelEventsCsv,
   buildMutationCsv,
+  buildPrimeOutcomeSummarySvg,
   buildRefIndex,
+  buildReport,
   buildSampleSummaryCsv,
   buildSettingTemplateCsv,
   buildSiteResult,
@@ -28,13 +32,17 @@ import {
   buildSvgFigure,
   buildTargetCsv,
   collectEdits,
+  composeAlignments,
   computeBaseEditPurityFromAlleles,
+  computeIndelBreakdownFromAlleles,
   computePngCanvasSize,
   deriveAssayFromValues,
   gotohSemiGlobal,
   inferReadRole,
   inferSampleName,
   inputKind,
+  isFastqName,
+  isHiddenSystemFile,
   leftAlignStrings,
   mergeOverlappingReads,
   normalizeSettings,
@@ -882,7 +890,9 @@ await runTest('17. Substitution matrix full C-denominator, CSV schema/formula gu
   const site2 = buildSiteResult([peSample], { siteId: 'site2', siteName: 'Site2', reference: ref, settings: sPe });
   const html = buildHtmlReport({ runName: 'HTMLTest', createdAt: new Date(), sites: [site1, site2], qcRows: [...site1.qcRows, ...site2.qcRows] }, site1);
   assert.ok(html.includes('Prime Editing Read-Level Classification'));
-  assert.equal((html.match(/<svg /g) || []).length, 2, 'multi-site HTML report renders heatmap for every site');
+  assert.ok(html.includes('Prime Editing Efficiency Summary'));
+  assert.equal((html.match(/aria-label="Prime Editing efficiency summary"/g) || []).length, 2, 'multi-site Prime HTML report renders PE efficiency SVG for every site');
+  assert.equal((html.match(/<svg /g) || []).length, 4, 'multi-site Prime HTML report renders 2 heatmaps + 2 PE efficiency summaries');
 });
 
 // ---------------------------------------------------------------------------
@@ -1383,6 +1393,450 @@ await runTest('29. openBrowserFastqStream: multi-member concatenated gzip, paylo
   const bgzfBlob = new Blob([Buffer.concat([bgzfHeader, rawDeflate, rawCrc, bgzfEof])]);
   const stream3 = await openBrowserFastqStream(bgzfBlob, true);
   assert.equal(await new Response(stream3).text(), part1, 'BGZF block + empty 28-byte EOF block must decompress cleanly');
+});
+
+// ---------------------------------------------------------------------------
+// Test 30: Hidden & macOS Metadata File Guard (__MACOSX, ._*, .DS_Store)
+// ---------------------------------------------------------------------------
+await runTest('30. v2.2: isHiddenSystemFile & isFastqName reject __MACOSX / ._ AppleDouble / .DS_Store', () => {
+  assert.equal(isHiddenSystemFile('__MACOSX/A/._15.fastqjoin'), true);
+  assert.equal(isHiddenSystemFile('A\\__MACOSX\\._15.fastqjoin'), true);
+  assert.equal(isHiddenSystemFile('._15.fastqjoin'), true);
+  assert.equal(isHiddenSystemFile('.DS_Store'), true);
+  assert.equal(isHiddenSystemFile('Thumbs.db'), true);
+  assert.equal(isHiddenSystemFile({ name: '15.fastqjoin', webkitRelativePath: '__MACOSX/A/15.fastqjoin' }), true);
+  assert.equal(isHiddenSystemFile({ name: '._15.fastqjoin', webkitRelativePath: 'A/._15.fastqjoin' }), true);
+  assert.equal(isHiddenSystemFile({ name: '15.fastqjoin', webkitRelativePath: 'A/15.fastqjoin' }), false);
+
+  assert.equal(isFastqName('._15.fastqjoin'), false);
+  assert.equal(isFastqName('__MACOSX/A/._15.fastqjoin'), false);
+  assert.equal(isFastqName('A/15.fastqjoin'), true);
+  assert.equal(isFastqName('Sample_1_R1.fastq.gz'), true);
+});
+
+// ---------------------------------------------------------------------------
+// Test 31: Dual-Reference Prime Editing Alignment for Large +90bp Insertion & -90bp Deletion
+// ---------------------------------------------------------------------------
+await runTest('31. v2.2: Dual-Reference PE alignment recovers large +90bp ins & -90bp del (exact, RC, +SNP)', async () => {
+  const rng = makeRng(3131);
+  const ref = randomDna(rng, 200);
+  const insPayload = randomDna(rng, 90);
+  // Insert +90 bp near 5' flank (after pos 35 -> only 35 bp left flank where single-ref Gotoh clips!)
+  const editedIns = ref.slice(0, 35) + insPayload + ref.slice(35);
+  const assayIns = deriveAssayFromValues(ref, {
+    type: 'prime',
+    primeEditedSequence: editedIns,
+    primeWindow: 15
+  }, '');
+  assert.ok(assayIns.primeModel && assayIns.primeModel.editedRef === editedIns);
+  assert.equal(assayIns.primeModel.netLengthChange, 90);
+  assert.equal(assayIns.primeModel.editSummaryType, 'insertion');
+  assert.ok(assayIns.primeModel.intendedEdits.some((e) => e.type === 'insertion' && e.alt === insPayload));
+
+  // Build synthetic reads: 40 exact fwd, 10 exact RC, 20 edited+distal SNP at pos 190 (outside ±15bp window), 30 WT
+  const editedDistalSnp = editedIns.slice(0, editedIns.length - 10) + (editedIns[editedIns.length - 10] === 'A' ? 'G' : 'A') + editedIns.slice(editedIns.length - 9);
+  const fqIns = [
+    ...Array.from({ length: 40 }, (_, i) => `@IF${i}\n${editedIns}\n+\n${'I'.repeat(editedIns.length)}`),
+    ...Array.from({ length: 10 }, (_, i) => `@IR${i}\n${reverseComplement(editedIns)}\n+\n${'I'.repeat(editedIns.length)}`),
+    ...Array.from({ length: 20 }, (_, i) => `@IS${i}\n${editedDistalSnp}\n+\n${'I'.repeat(editedDistalSnp.length)}`),
+    ...Array.from({ length: 30 }, (_, i) => `@WT${i}\n${ref}\n+\n${'I'.repeat(ref.length)}`)
+  ].join('\n') + '\n';
+  const sIns = normalizeSettings({ minQ: 20, minLen: 30, minIdentity: 80, minCoverage: 70, signalMode: 'intended' });
+  sIns.targets = assayIns.targets;
+  sIns.primeModel = assayIns.primeModel;
+  const parsedIns = parseFastqText(fqIns, sIns);
+  const resIns = await analyzeSample({ sample: 'PE_INS90', files: ['ins90.fq'], roles: ['single'] }, parsedIns, ref, sIns);
+  assert.equal(resIns.qc.alignedReads, 100, 'all 100 reads (+90bp ins fwd, RC, +SNP, WT) must align via Dual-Ref');
+  assert.equal(resIns.qc.primeSummary.pureIntendedReads, 70, '40 fwd + 10 RC + 20 with distal out-of-window SNP = 70 pure PE');
+  assert.equal(resIns.qc.primeSummary.uneditedReads, 30);
+  assert.equal(resIns.qc.primeSummary.unwantedIndelReads, 0);
+
+  // Large -90 bp deletion (pos 61..150) via manual primeEdits syntax!
+  const editedDel = ref.slice(0, 60) + ref.slice(150);
+  const assayDel = deriveAssayFromValues(ref, {
+    type: 'prime',
+    primeEdits: 'del61-150',
+    primeWindow: 15
+  }, '');
+  assert.equal(assayDel.primeModel.editedRef, editedDel, 'manual del61-150 must reconstruct editedRef for Dual-Ref');
+  assert.equal(assayDel.primeModel.netLengthChange, -90);
+  assert.equal(assayDel.primeModel.editSummaryType, 'deletion');
+  const editedDelWithSnp = editedDel.slice(0, 5) + (editedDel[5] === 'A' ? 'T' : 'A') + editedDel.slice(6);
+  const fqDel = [
+    ...Array.from({ length: 45 }, (_, i) => `@DF${i}\n${editedDel}\n+\n${'I'.repeat(editedDel.length)}`),
+    ...Array.from({ length: 15 }, (_, i) => `@DS${i}\n${editedDelWithSnp}\n+\n${'I'.repeat(editedDelWithSnp.length)}`),
+    ...Array.from({ length: 40 }, (_, i) => `@DW${i}\n${ref}\n+\n${'I'.repeat(ref.length)}`)
+  ].join('\n') + '\n';
+  const sDel = normalizeSettings({ minQ: 20, minLen: 30, minIdentity: 80, minCoverage: 70, signalMode: 'intended' });
+  sDel.targets = assayDel.targets;
+  sDel.primeModel = assayDel.primeModel;
+  const parsedDel = parseFastqText(fqDel, sDel);
+  const resDel = await analyzeSample({ sample: 'PE_DEL90', files: ['del90.fq'], roles: ['single'] }, parsedDel, ref, sDel);
+  assert.equal(resDel.qc.alignedReads, 100, 'all 100 reads (-90bp del exact, +SNP, WT) must align via Dual-Ref');
+  assert.equal(resDel.qc.primeSummary.pureIntendedReads, 60, '45 exact + 15 with distal pos-6 SNP = 60 pure PE in ±15bp window');
+  assert.equal(resDel.qc.primeSummary.uneditedReads, 40);
+});
+
+// ---------------------------------------------------------------------------
+// Test 32: PE Quantification Window, Unwanted Indel/Sub Split, Scaffold Incorporation & Live Toggle
+// ---------------------------------------------------------------------------
+await runTest('32. v2.2: PE window, unwanted indel/sub split, scaffold incorporation & live recompute', async () => {
+  const rng = makeRng(3232);
+  const ref = randomDna(rng, 220);
+  // Intended: -5 bp deletion at pos 111..115
+  const peDel5 = ref.slice(0, 110) + ref.slice(115);
+  // Intended -5 bp PLUS primer-end 1-bp deletion at pos 10 (far outside ±15 bp window!)
+  const peDel5PlusPrimerDel = peDel5.slice(0, 9) + peDel5.slice(10);
+  // Intended -5 bp PLUS in-window unwanted SNP at pos 120
+  const peDel5PlusInWinSnp = peDel5.slice(0, 114) + (peDel5[114] === 'A' ? 'C' : 'A') + peDel5.slice(115);
+  // Real SpCas9 pegRNA 5'->3' scaffold (RT readthrough past RTT copies the 3' tail ...GGCACCGAGTCGGTGC -> RC GCACCGACTCGGTGCC)
+  const fullScaffold = 'GTTTTAGAGCTAGAAATAGCAAGTTAAAATAAGGCTAGTCCGTTATCAACTTGAAAAAGTGGCACCGAGTCGGTGC';
+  const scafReadthrough6 = reverseComplement(fullScaffold.slice(-6)); // GCACCG
+  // Intended -5 bp PLUS 6-bp RT scaffold readthrough 4 bp downstream (co-occurring intended + unwanted scaffold indel!)
+  const pePlusScaffoldRead = peDel5.slice(0, 114) + scafReadthrough6 + peDel5.slice(114);
+  // Unwanted indel-only in-window WITH 6-bp scaffold tail inserted at pos 112
+  const scaffoldOnlyRead = ref.slice(0, 112) + scafReadthrough6 + ref.slice(112);
+  // Unwanted sub-only in-window at pos 113
+  const unwSubRead = ref.slice(0, 112) + (ref[112] === 'G' ? 'T' : 'G') + ref.slice(113);
+  // Unwanted primer-end 1-bp deletion only (WT inside window!)
+  const wtPrimerDelOnly = ref.slice(0, 8) + ref.slice(9);
+
+  const fq = [
+    ...Array.from({ length: 30 }, (_, i) => `@P${i}\n${peDel5}\n+\n${'I'.repeat(peDel5.length)}`),
+    ...Array.from({ length: 20 }, (_, i) => `@PP${i}\n${peDel5PlusPrimerDel}\n+\n${'I'.repeat(peDel5PlusPrimerDel.length)}`),
+    ...Array.from({ length: 5 }, (_, i) => `@PI${i}\n${peDel5PlusInWinSnp}\n+\n${'I'.repeat(peDel5PlusInWinSnp.length)}`),
+    ...Array.from({ length: 5 }, (_, i) => `@PS${i}\n${pePlusScaffoldRead}\n+\n${'I'.repeat(pePlusScaffoldRead.length)}`),
+    ...Array.from({ length: 5 }, (_, i) => `@SC${i}\n${scaffoldOnlyRead}\n+\n${'I'.repeat(scaffoldOnlyRead.length)}`),
+    ...Array.from({ length: 5 }, (_, i) => `@US${i}\n${unwSubRead}\n+\n${'I'.repeat(unwSubRead.length)}`),
+    ...Array.from({ length: 10 }, (_, i) => `@WP${i}\n${wtPrimerDelOnly}\n+\n${'I'.repeat(wtPrimerDelOnly.length)}`),
+    ...Array.from({ length: 20 }, (_, i) => `@WT${i}\n${ref}\n+\n${'I'.repeat(ref.length)}`)
+  ].join('\n') + '\n';
+
+  const assayWin = deriveAssayFromValues(ref, {
+    type: 'prime',
+    primeEditedSequence: peDel5,
+    primeWindow: 15,
+    primeScaffold: fullScaffold
+  }, '');
+  const s = normalizeSettings({ minQ: 20, minLen: 30, signalMode: 'intended' });
+  s.targets = assayWin.targets;
+  s.primeModel = assayWin.primeModel;
+  const parsed = parseFastqText(fq, s);
+  const sample = await analyzeSample({ sample: 'PE_WIN', files: ['win.fq'], roles: ['single'] }, parsed, ref, s);
+  const pe = sample.qc.primeSummary;
+
+  assert.equal(pe.evaluableReads, 100);
+  assert.equal(pe.pureIntendedReads, 50, '±15bp window recovers 30 exact + 20 primer-end-del reads as Pure PE');
+  assert.equal(pe.intendedWithUnwantedReads, 10, '5 in-window SNP + 5 intended+scaffold reads = 10 intendedWithUnwanted');
+  assert.equal(pe.unwantedIndelReads, 5, '5 scaffoldOnly = 5 mutually-exclusive unwantedIndel-only');
+  assert.equal(pe.anyUnwantedIndelReads, 10, '5 scaffoldOnly + 5 intended+scaffold = 10 anyUnwantedIndelReads');
+  assert.equal(pe.unwantedSubReads, 5, 'in-window sub counted separately from unwanted indel');
+  assert.equal(pe.uneditedReads, 30, '20 exact WT + 10 primer-end-del-only WT = 30 unedited in window');
+  assert.equal(pe.scaffoldIncorpReads, 10, '3-prime RTT-adjacent scaffold tail GCACCG detected in all 10 readthrough reads');
+  assert.ok(Math.abs(pe.pePurityPct - (50 / 60) * 100) < 0.05, 'PE purity = pure / (pure + anyUnwantedIndelReads)');
+  assert.ok(Math.abs(pe.editToIndelRatio - 5) < 0.01, 'Edit:Indel = 50 / 10 = 5.0');
+  assert.ok(pe.pureIntendedCiLow > 39 && pe.pureIntendedCiHigh < 61, 'Wilson 95% CI populated');
+
+  // Co-occurring intended SNP + separate unwanted scaffold indel must ALSO count in anyUnwantedIndelReads!
+  const snpRef = ref.slice(0, 109) + (ref[109] === 'A' ? 'G' : 'A') + ref.slice(110);
+  const snpPlusScaf = snpRef.slice(0, 114) + scafReadthrough6 + snpRef.slice(114);
+  const assaySnp = deriveAssayFromValues(ref, { type: 'prime', primeEditedSequence: snpRef, primeWindow: 15, primeScaffold: fullScaffold }, '');
+  const sSnp = normalizeSettings({ minQ: 20, minLen: 30, signalMode: 'intended' });
+  sSnp.targets = assaySnp.targets;
+  sSnp.primeModel = assaySnp.primeModel;
+  const fqCo = [
+    ...Array.from({ length: 30 }, (_, i) => `@A${i}\n${snpRef}\n+\n${'I'.repeat(snpRef.length)}`),
+    ...Array.from({ length: 10 }, (_, i) => `@B${i}\n${snpPlusScaf}\n+\n${'I'.repeat(snpPlusScaf.length)}`),
+    ...Array.from({ length: 60 }, (_, i) => `@C${i}\n${ref}\n+\n${'I'.repeat(ref.length)}`)
+  ].join('\n') + '\n';
+  const resCo = await analyzeSample({ sample: 'PE_CO', files: ['co.fq'], roles: ['single'] }, parseFastqText(fqCo, sSnp), ref, sSnp);
+  assert.equal(resCo.qc.primeSummary.intendedWithUnwantedReads, 10);
+  assert.equal(resCo.qc.primeSummary.unwantedIndelReads, 0, 'mutually exclusive unwantedIndel-only = 0');
+  assert.equal(resCo.qc.primeSummary.anyUnwantedIndelReads, 10, 'anyUnwantedIndel includes intendedWithUnwanted scaffold indels');
+  assert.equal(resCo.qc.primeSummary.scaffoldIncorpReads, 10);
+  assert.ok(Math.abs(resCo.qc.primeSummary.pePurityPct - 75.0) < 0.05, 'PE purity = 30/(30+10) = 75.0%, NOT inflated 100%');
+  assert.ok(Math.abs(resCo.qc.primeSummary.editToIndelRatio - 3.0) < 0.01, 'Edit:Indel = 30/10 = 3.0x');
+
+  // Live toggle window -> 0 (full amplicon): primer-end deletions now count as unwanted!
+  const assayFull = deriveAssayFromValues(ref, { type: 'prime', primeEditedSequence: peDel5, primeWindow: 0, primeScaffold: fullScaffold }, '');
+  s.primeModel = assayFull.primeModel;
+  recomputeSampleSignal(sample, s);
+  assert.equal(sample.qc.primeSummary.pureIntendedReads, 30, 'full amplicon drops 20 primer-del reads out of pure PE');
+  assert.equal(sample.qc.primeSummary.intendedWithUnwantedReads, 30, '20 primer-del + 5 in-win SNP + 5 intended+scaf = 30 intended+unwanted');
+  assert.equal(sample.qc.primeSummary.unwantedIndelReads, 15, '5 scaffoldOnly + 10 WT primer-del = 15 unwantedIndel-only');
+  assert.equal(sample.qc.primeSummary.anyUnwantedIndelReads, 40, '15 unwantedIndel-only + 20 intended+primer-del + 5 intended+scaf = 40 anyUnwantedIndel');
+});
+
+// ---------------------------------------------------------------------------
+// Test 33: Signal Modes (deletion / insertion) & Read-Level Indel Breakdown + Events CSV
+// ---------------------------------------------------------------------------
+await runTest('33. v2.2: signalMode deletion/insertion separation, indelSummary (scoped vs full) & indel_events_table.csv', async () => {
+  const rng = makeRng(3333);
+  const ref = randomDna(rng, 160);
+  // Pure deletion at pos 80..82 (-3 bp, in-frame)
+  const del3 = ref.slice(0, 79) + ref.slice(82);
+  // Pure insertion at pos 85 (+2 bp, frameshift)
+  const ins2 = ref.slice(0, 85) + 'AT' + ref.slice(85);
+  // Complex del + ins in same read (del 80..80 + ins 85+C -> net 0, in-frame)
+  const delIns = ref.slice(0, 79) + ref.slice(80, 85) + 'C' + ref.slice(85);
+  // Distal deletion at pos 10 (outside target 75-90 ± 5 bp window)
+  const distalDel = ref.slice(0, 9) + ref.slice(10);
+
+  const fq = [
+    ...Array.from({ length: 25 }, (_, i) => `@D${i}\n${del3}\n+\n${'I'.repeat(del3.length)}`),
+    ...Array.from({ length: 15 }, (_, i) => `@I${i}\n${ins2}\n+\n${'I'.repeat(ins2.length)}`),
+    ...Array.from({ length: 10 }, (_, i) => `@C${i}\n${delIns}\n+\n${'I'.repeat(delIns.length)}`),
+    ...Array.from({ length: 10 }, (_, i) => `@O${i}\n${distalDel}\n+\n${'I'.repeat(distalDel.length)}`),
+    ...Array.from({ length: 40 }, (_, i) => `@W${i}\n${ref}\n+\n${'I'.repeat(ref.length)}`)
+  ].join('\n') + '\n';
+
+  const s = normalizeSettings({ minQ: 20, minLen: 30, signalMode: 'deletion' });
+  s.targets = new Set([78, 79, 80, 81, 82, 83, 84, 85, 86]);
+  const parsed = parseFastqText(fq, s);
+  const sample = await analyzeSample({ sample: 'INDEL_S1', files: ['ind.fq'], roles: ['single'] }, parsed, ref, s);
+
+  // Deletion-only signal mode: pos 80 has del3 (25) + delIns (10) = 35%, pos 85 has 0% deletion!
+  assert.equal(sample.positionRows[79].displayReads, 35, 'deletion mode at pos 80 = 25 del3 + 10 delIns');
+  assert.equal(sample.positionRows[84].displayReads, 0, 'deletion mode at pos 85 ignores pure insertions');
+
+  // Switch live to insertion-only mode
+  s.signalMode = 'insertion';
+  recomputeSampleSignal(sample, s);
+  assert.equal(sample.positionRows[79].displayReads, 0, 'insertion mode at pos 80 ignores pure deletions');
+  assert.equal(sample.positionRows[84].displayReads, 25, 'insertion mode at pos 85 = 15 ins2 + 10 delIns');
+
+  // Scoped vs Full indel breakdown
+  const sc = sample.qc.indelSummary.scoped;
+  const fl = sample.qc.indelSummary.full;
+  assert.equal(sc.pureDeletionReads, 25, 'scoped excludes 10 distal pos-10 deletions');
+  assert.equal(sc.pureInsertionReads, 15);
+  assert.equal(sc.complexDelInsReads, 10);
+  assert.equal(sc.anyDeletionReads, 35);
+  assert.equal(sc.anyInsertionReads, 25);
+  assert.equal(sc.anyIndelReads, 50);
+  assert.equal(sc.frameshiftReads, 15, 'only +2bp ins2 is frameshift; del3 (-3) and delIns (0) are in-frame');
+  assert.ok(Math.abs(sc.delToInsRatio - 35 / 25) < 1e-6);
+
+  assert.equal(fl.pureDeletionReads, 35, 'full amplicon includes the 10 distal pos-10 deletions');
+  assert.equal(fl.anyIndelReads, 60);
+  assert.equal(sc.topDeletions[0].reads, 25);
+  assert.equal(sc.topInsertions[0].reads, 15);
+
+  const site = buildSiteResult([sample], { siteId: 'primary', siteName: 'IndelSite', reference: ref, settings: s });
+  const csv = buildIndelEventsCsv({ sites: [site] }, (x) => x, 'scoped');
+  assert.ok(csv.includes('event_type') && csv.includes('deletion') && csv.includes('insertion'));
+});
+
+// ---------------------------------------------------------------------------
+// Test 34: New v2.2 SVGs, Report Tables, Sample Summary Columns & Setting Template Round-Trip
+// ---------------------------------------------------------------------------
+await runTest('34. v2.2: Prime Outcome SVG, Del/Ins Profile SVG, Scoped Indel Dist SVG, CSV & Template round-trip', async () => {
+  const rng = makeRng(3434);
+  const ref = randomDna(rng, 140);
+  const peIns = ref.slice(0, 70) + 'ACGTTA' + ref.slice(70);
+  const assay = deriveAssayFromValues(ref, { type: 'prime', primeEditedSequence: peIns, primeWindow: 15 }, '');
+  const s = normalizeSettings({ minQ: 20, minLen: 30, signalMode: 'intended' });
+  s.targets = assay.targets;
+  s.primeModel = assay.primeModel;
+  const fq = [
+    ...Array.from({ length: 40 }, (_, i) => `@E${i}\n${peIns}\n+\n${'I'.repeat(peIns.length)}`),
+    ...Array.from({ length: 10 }, (_, i) => `@D${i}\n${ref.slice(0, 68) + ref.slice(71)}\n+\n${'I'.repeat(ref.length - 3)}`),
+    ...Array.from({ length: 50 }, (_, i) => `@W${i}\n${ref}\n+\n${'I'.repeat(ref.length)}`)
+  ].join('\n') + '\n';
+  const parsed = parseFastqText(fq, s);
+  const sample = await analyzeSample({ sample: 'PE_FIG', files: ['fig.fq'], roles: ['single'] }, parsed, ref, s);
+  const site = buildSiteResult([sample], { siteId: 'primary', siteName: 'PE_Site', reference: ref, settings: s });
+  const run = { runName: 'PE_v22', createdAt: new Date(), sites: [site], qcRows: site.qcRows };
+
+  const peSvg = buildPrimeOutcomeSummarySvg(site);
+  assert.ok(peSvg.startsWith('<svg ') && peSvg.includes('Prime Editing Efficiency') && peSvg.includes('40.0%'));
+  const diSvg = buildDelInsProfileSvg(site, sample);
+  assert.ok(diSvg.startsWith('<svg ') && diSvg.includes('Deletion vs Insertion Profile') && diSvg.includes('Deletion % (top)'));
+  const indScopedSvg = buildIndelDistributionSvg(site, sample, { scope: 'scoped' });
+  const expectedSpan = `[${sample.qc.indelSummary.scopeMin}–${sample.qc.indelSummary.scopeMax} bp]`;
+  assert.ok(indScopedSvg.startsWith('<svg ') && indScopedSvg.includes(expectedSpan), 'scoped indel SVG includes exact window range');
+
+  const summaryCsv = buildSampleSummaryCsv(run);
+  const headerCols = parseCsvLine(summaryCsv.split('\n')[0]);
+  assert.ok(headerCols.includes('pe_pure_ci95_low_pct'));
+  assert.ok(headerCols.includes('pe_unwanted_indel_pct'));
+  assert.ok(headerCols.includes('pe_edit_to_indel_ratio'));
+  assert.ok(headerCols.includes('scoped_pure_del_pct'));
+  assert.ok(headerCols.includes('scoped_pure_ins_pct'));
+
+  const md = buildReport(run, site);
+  assert.ok(md.includes('Insertion & Deletion Read-Level Breakdown') && md.includes('PE purity (Edit:Indel)'));
+
+  const tpl = buildSettingTemplateCsv();
+  const parsedTpl = parseSettingCsv(tpl);
+  assert.equal(parsedTpl.sites[2].assayValues.primeWindow, '15', 'setting template prime row preserves prime_window=15');
+});
+
+// ---------------------------------------------------------------------------
+// Test 35: composeAlignments Parity on Truncated Edited Read (refStartOffset > 0)
+// ---------------------------------------------------------------------------
+await runTest('35. v2.2: composeAlignments preserves exact WT coordinates & coverage for truncated edited reads', () => {
+  const rng = makeRng(3535);
+  const ref = randomDna(rng, 180);
+  const ins = randomDna(rng, 40);
+  const edited = ref.slice(0, 80) + ins + ref.slice(80);
+  const assay = deriveAssayFromValues(ref, { type: 'prime', primeEditedSequence: edited, primeWindow: 15 }, '');
+  // Truncated edited read missing first 20 bp and last 15 bp of editedRef
+  const truncRead = edited.slice(20, edited.length - 15);
+  const edAln = alignRead(edited, truncRead, buildRefIndex(edited));
+  assert.equal(edAln.refStartOffset, 20);
+  const composed = composeAlignments(assay.primeModel.wtToEditedAln, edAln, ref.length);
+  const edits = collectEdits(composed);
+  assert.equal(edits.coveredStart, 21, '1-based coveredStart after 20-bp 5-prime truncation must be 21');
+  assert.equal(edits.coveredEnd, 165, '1-based coveredEnd after 15-bp 3-prime truncation must be 165');
+  assert.equal(edits.items.length, 1, 'truncated edited read has exactly the 1 intended +40bp insertion');
+  assert.equal(edits.items[0].type, 'insertion');
+  assert.equal(edits.items[0].key, assay.primeModel.intendedEdits[0].key, 'canonical left-aligned insertion matches intended PE key');
+  assert.equal(edits.items[0].alt.length, ins.length);
+  assert.ok(Math.abs(composed.refCoverage - (145 / 180)) < 1e-6, 'refCoverage matches exact covered span / refLen');
+});
+
+// ---------------------------------------------------------------------------
+// Test 36: Cold-Audit P0 Regressions — Dual-Ref Shifted-NHEJ Guard, Overhang Trim, 15-bp Recoding
+// ---------------------------------------------------------------------------
+await runTest('36. v2.2 Cold-Audit P0: shifted-NHEJ wtScore gate, D+I collapse, overhang trim & 15bp recoding', async () => {
+  const rng = makeRng(3636);
+  const L40 = randomDna(rng, 40);
+  const mid12 = randomDna(rng, 12);
+  const R42 = randomDna(rng, 42);
+  // Amplicon: L40 + GGG + mid12 + CCC + R42 (100 bp)
+  const ref = L40 + 'GGG' + mid12 + 'CCC' + R42;
+  const intendedDel = L40 + 'CCC' + R42; // del41-55 (-15 bp)
+  const shiftedNhej = L40 + 'GGG' + R42; // del44-58 (-15 bp shifted!)
+  const adjByproduct = L40 + 'T' + 'CCC' + R42; // G41T + del42-55 (1-base sub + 14-bp del)
+
+  const assay = deriveAssayFromValues(ref, { type: 'prime', primeEditedSequence: intendedDel, primeWindow: 15 }, '');
+  const s = normalizeSettings({ minQ: 20, minLen: 30, signalMode: 'intended' });
+  s.targets = assay.targets;
+  s.primeModel = assay.primeModel;
+  const fq = [
+    ...Array.from({ length: 20 }, (_, i) => `@I${i}\n${intendedDel}\n+\n${'I'.repeat(intendedDel.length)}`),
+    ...Array.from({ length: 20 }, (_, i) => `@N${i}\n${shiftedNhej}\n+\n${'I'.repeat(shiftedNhej.length)}`),
+    ...Array.from({ length: 20 }, (_, i) => `@B${i}\n${adjByproduct}\n+\n${'I'.repeat(adjByproduct.length)}`),
+    ...Array.from({ length: 40 }, (_, i) => `@W${i}\n${ref}\n+\n${'I'.repeat(ref.length)}`)
+  ].join('\n') + '\n';
+  const res = await analyzeSample({ sample: 'NHEJ_GUARD', files: ['g.fq'], roles: ['single'] }, parseFastqText(fq, s), ref, s);
+  assert.equal(res.qc.primeSummary.pureIntendedReads, 20, 'exact intended deletion recovered');
+  assert.equal(res.qc.primeSummary.intendedWithUnwantedReads, 0, 'shifted NHEJ & adjacent byproduct must NOT be miscalled as intendedWithUnwanted');
+  assert.equal(res.qc.primeSummary.unwantedIndelReads, 40, 'both shifted NHEJ (20) & adjacent byproduct (20) classified cleanly as unwantedIndel');
+  assert.equal(res.qc.indelSummary.scoped.complexDelInsReads, 0, 'adjacent byproduct must NOT fabricate fake I+D complexDelIns');
+
+  // Overhanging pasted edited amplicon ("TTTTT" + intendedDel) must trim editedRef to match wtToEditedAln
+  const overhangAssay = deriveAssayFromValues(ref, { type: 'prime', primeEditedSequence: 'TTTTT' + intendedDel, primeWindow: 15 }, '');
+  assert.equal(overhangAssay.primeModel.editedRef, intendedDel, '5-prime overhang trimmed to exact aligned editedRef');
+  assert.equal(overhangAssay.primeModel.wtToEditedAln.alignedRead.replace(/-/g, ''), overhangAssay.primeModel.editedRef);
+
+  // 15-bp multi-base recoding on 65-bp amplicon (WT identity 76.9% < 80%) must pass via editedIdentity!
+  const shortRef = randomDna(rng, 65);
+  const recode15 = shortRef.slice(25, 40).split('').map((b) => (b === 'A' ? 'C' : b === 'C' ? 'G' : b === 'G' ? 'T' : 'A')).join('');
+  const recoded = shortRef.slice(0, 25) + recode15 + shortRef.slice(40);
+  const recodedPlus1 = recoded.slice(0, 5) + (recoded[5] === 'A' ? 'T' : 'A') + recoded.slice(6);
+  const recAssay = deriveAssayFromValues(shortRef, { type: 'prime', primeEditedSequence: recoded, primeWindow: 10 }, '');
+  const sRec = normalizeSettings({ minQ: 20, minLen: 30, minIdentity: 80, signalMode: 'intended' });
+  sRec.targets = recAssay.targets;
+  sRec.primeModel = recAssay.primeModel;
+  const fqRec = [
+    ...Array.from({ length: 30 }, (_, i) => `@R${i}\n${recoded}\n+\n${'I'.repeat(recoded.length)}`),
+    ...Array.from({ length: 10 }, (_, i) => `@S${i}\n${recodedPlus1}\n+\n${'I'.repeat(recodedPlus1.length)}`),
+    ...Array.from({ length: 60 }, (_, i) => `@W${i}\n${shortRef}\n+\n${'I'.repeat(shortRef.length)}`)
+  ].join('\n') + '\n';
+  const resRec = await analyzeSample({ sample: 'RECODE15', files: ['r.fq'], roles: ['single'] }, parseFastqText(fqRec, sRec), shortRef, sRec);
+  assert.equal(resRec.qc.alignedReads, 100, '15-bp recoding reads (76.9% WT id, 98-100% editedId) must NOT be dropped');
+  assert.equal(resRec.qc.primeSummary.pureIntendedReads, 40, '30 exact + 10 distal-SNP recoded reads recovered as pure PE');
+});
+
+// ---------------------------------------------------------------------------
+// Test 37: Cold-Audit P0/P1 Regressions — Unwanted Signal Fallback, Report Conservation, Order-Free Manual Edits & Hidden Dirs
+// ---------------------------------------------------------------------------
+await runTest('37. v2.2 Cold-Audit P0/P1: unwanted signal w/o primeModel, report partial+unw, manual sub+ins order & hidden dirs', async () => {
+  const rng = makeRng(3737);
+  const ref = randomDna(rng, 120);
+  const mut = ref.slice(0, 40) + (ref[40] === 'A' ? 'G' : 'A') + ref.slice(41);
+  const sUnw = normalizeSettings({ minQ: 20, minLen: 30, signalMode: 'unwanted' });
+  sUnw.targets = new Set([41]);
+  const fq = `@M1\n${mut}\n+\n${'I'.repeat(mut.length)}\n@W1\n${ref}\n+\n${'I'.repeat(ref.length)}\n`;
+  const resUnw = await analyzeSample({ sample: 'UNW_NO_PE', files: ['u.fq'], roles: ['single'] }, parseFastqText(fq, sUnw), ref, sUnw);
+  assert.equal(resUnw.positionRows[40].unwantedEditReads, 1, 'unwanted signal must count edits even without primeModel');
+  assert.equal(resUnw.positionRows[40].displayReads, 1);
+
+  // Manual sub + adjacent ins must work in BOTH input orders
+  const b45 = ref[44];
+  const alt45 = b45 === 'C' ? 'T' : 'C';
+  const mOrder1 = deriveAssayFromValues(ref, { type: 'prime', primeEdits: `${b45}45${alt45}, 45insATG` }, '');
+  const mOrder2 = deriveAssayFromValues(ref, { type: 'prime', primeEdits: `45insATG, ${b45}45${alt45}` }, '');
+  assert.ok(mOrder1.primeModel.editedRef && mOrder1.primeModel.editedRef === mOrder2.primeModel.editedRef, 'sub+ins synthesis is order-independent');
+
+  // Flank p=4 insertion (+10bp at pos 4) recovered cleanly without semi-global clipping
+  const edgeIns = ref.slice(0, 4) + 'ACGTACGTAC' + ref.slice(4);
+  const edgeAssay = deriveAssayFromValues(ref, { type: 'prime', primeEditedSequence: edgeIns, primeWindow: 15 }, '');
+  assert.equal(edgeAssay.primeModel.intendedEdits.length, 1);
+  assert.equal(edgeAssay.primeModel.intendedEdits[0].type, 'insertion');
+  assert.equal(edgeAssay.primeModel.intendedEdits[0].alt.length, 10);
+
+  // Report partial + partialWithUnwanted sum parity
+  const e1 = `${ref[39]}40${ref[39] === 'A' ? 'G' : 'A'}`;
+  const e2 = `${ref[49]}50${ref[49] === 'C' ? 'T' : 'C'}`;
+  const pe2 = deriveAssayFromValues(ref, { type: 'prime', primeEdits: `${e1}, ${e2}`, primeWindow: 15 }, '');
+  const partialPlusUnw = ref.slice(0, 39) + (ref[39] === 'A' ? 'G' : 'A') + ref.slice(40, 44) + (ref[44] === 'T' ? 'G' : 'T') + ref.slice(45);
+  const s2 = normalizeSettings({ minQ: 20, minLen: 30, signalMode: 'intended' });
+  s2.targets = pe2.targets;
+  s2.primeModel = pe2.primeModel;
+  const res2 = await analyzeSample({ sample: 'P2', files: ['p2.fq'], roles: ['single'] }, parseFastqText(`@A\n${partialPlusUnw}\n+\n${'I'.repeat(partialPlusUnw.length)}\n@W\n${ref}\n+\n${'I'.repeat(ref.length)}\n`, s2), ref, s2);
+  const site2 = buildSiteResult([res2], { siteId: 'primary', siteName: 'S2', reference: ref, settings: s2 });
+  const run2 = { runName: 'R2', createdAt: new Date(), sites: [site2], qcRows: site2.qcRows };
+  const md2 = buildReport(run2, site2);
+  const html2 = buildHtmlReport(run2, site2);
+  assert.ok(md2.includes('50.00% (1)'), 'Markdown report includes partialIntendedWithUnwanted in partial column');
+  assert.ok(html2.includes('50.00% (1)') && html2.includes('any unwanted indel'), 'HTML report includes partial+unwanted and any unwanted indel');
+
+  // Hardened hidden directory & _relativePath checks
+  assert.equal(isHiddenSystemFile('.git/config.txt'), true);
+  assert.equal(isHiddenSystemFile('run/.hidden/1.fastq'), true);
+  assert.equal(isHiddenSystemFile('__macosx/A/1.fastqjoin'), true);
+  assert.equal(isHiddenSystemFile('Desktop.ini'), true);
+  assert.equal(isHiddenSystemFile({ name: '1.fastqjoin', _relativePath: '__MACOSX/A/1.fastqjoin' }), true);
+});
+
+// ---------------------------------------------------------------------------
+// Test 38: Cold-Audit P1-3/P1-4 — Deletion Flank Observability, PE Window Coverage, N-Ins & Boundary Symmetry
+// ---------------------------------------------------------------------------
+await runTest('38. v2.2 Cold-Audit P1: deletion flank observability, PE window coverage, N-masked ins & wStart-1 symmetry', async () => {
+  const rng = makeRng(3838);
+  const ref = randomDna(rng, 160);
+  // Intended deletion at pos 81..85, window ±15 -> 66..100
+  const peDel = ref.slice(0, 80) + ref.slice(85);
+  const assay = deriveAssayFromValues(ref, { type: 'prime', primeEditedSequence: peDel, primeWindow: 15 }, '');
+  const s = normalizeSettings({ minQ: 20, minLen: 30, minCoverage: 50, signalMode: 'unwanted' });
+  s.targets = assay.targets;
+  s.primeModel = assay.primeModel;
+
+  // Read truncated at 5' so coveredStart = 81 (misses left flank 80 AND window 66..80!) -> MUST be uncovered
+  const truncAtDel = ref.slice(80);
+  // Read truncated at 3' so coveredEnd = 90 (covers del 81..85 + flanks, but misses window 91..100!) -> MUST be uncovered
+  const truncHalfWin = ref.slice(0, 90);
+  // Full read with boundary insertion anchored at wStart - 1 (pos 65 -> between 65 and 66)
+  const wStart = assay.primeModel.windowRange.start;
+  const boundaryInsRead = ref.slice(0, wStart - 1) + 'TT' + ref.slice(wStart - 1);
+
+  const fq = [
+    `@TD\n${truncAtDel}\n+\n${'I'.repeat(truncAtDel.length)}`,
+    `@TW\n${truncHalfWin}\n+\n${'I'.repeat(truncHalfWin.length)}`,
+    `@BI\n${boundaryInsRead}\n+\n${'I'.repeat(boundaryInsRead.length)}`,
+    `@PE\n${peDel}\n+\n${'I'.repeat(peDel.length)}`
+  ].join('\n') + '\n';
+  const res = await analyzeSample({ sample: 'OBS_TEST', files: ['o.fq'], roles: ['single'] }, parseFastqText(fq, s), ref, s);
+  assert.equal(res.qc.primeSummary.uncoveredReads, 2, 'both flank-missing & half-window truncated reads classified uncovered');
+  assert.equal(res.qc.primeSummary.evaluableReads, 2);
+  assert.equal(res.qc.primeSummary.pureIntendedReads, 1);
+  assert.equal(res.qc.primeSummary.unwantedIndelReads, 1, 'boundary insertion at wStart-1 counted in PE unwantedIndel');
+  assert.equal(res.qc.indelSummary.scoped.pureInsertionReads, 1, 'boundary insertion at wStart-1 also counted in scoped indelSummary');
+  assert.equal(res.positionRows[wStart - 2].unwantedEditReads, 0, 'ignored position wStart-1 must not receive unwantedEditReads');
+  assert.equal(res.positionRows[wStart - 1].unwantedEditReads, 1, 'boundary insertion unwantedEditReads attributed cleanly to wStart');
 });
 
 console.log(`\nTest Suite Summary: ${passed} passed, ${failed} failed.`);

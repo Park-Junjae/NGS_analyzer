@@ -1,7 +1,7 @@
-// Single-source bioinformatics core for Amplicon Analyzer (v2.1.0)
+// Single-source bioinformatics core for Amplicon Analyzer (v2.2.0)
 // Shared identically across Browser Main Thread, Web Worker, and Node.js CLI/Tests.
 
-export const ENGINE_VERSION = '2.1.0';
+export const ENGINE_VERSION = '2.2.0';
 export const BASES = ['A', 'C', 'G', 'T', 'N'];
 export const READ_LIMIT_ALL = Number.MAX_SAFE_INTEGER;
 
@@ -40,6 +40,8 @@ export const SETTING_ALIASES = {
   primeEditedSequence: ['prime_edited_amplicon_sequence', 'edited_amplicon_sequence', 'intended_edited_amplicon', 'intended_amplicon_sequence', 'edited_reference'],
   primeEdits: ['prime_intended_edits', 'intended_edits', 'intended_edit_list', 'peg_edit', 'prime_edit'],
   primeIgnore: ['prime_ignore_regions', 'ignore_regions', 'unwanted_ignore_regions', 'pbs_rtt_regions', 'rt_pbs_regions'],
+  primeWindow: ['prime_window', 'pe_window', 'quantification_window', 'prime_quantification_window'],
+  primeScaffold: ['prime_scaffold', 'pe_scaffold', 'pegrna_scaffold', 'scaffold_sequence'],
   expectedEdit: ['expected_edit', 'base_edit', 'conversion'],
   sampleStart: ['sample_start', 'first_sample_number', 'first_sample', 'start_sample'],
   sampleEnd: ['sample_end', 'last_sample_number', 'last_sample', 'end_sample'],
@@ -162,7 +164,7 @@ export function normalizeSettings(raw = {}) {
     dropN: raw.dropN !== false,
     autoPair: raw.autoPair !== false,
     minDepth: Math.max(0, Number(raw.minDepth ?? 0) || 0),
-    signalMode: ['all', 'substitution', 'indel', 'unwanted', 'intended'].includes(raw.signalMode) ? raw.signalMode : 'all',
+    signalMode: ['all', 'substitution', 'indel', 'deletion', 'insertion', 'unwanted', 'intended'].includes(raw.signalMode) ? raw.signalMode : 'all',
     expectedEdit: raw.expectedEdit && typeof raw.expectedEdit === 'object'
       ? (raw.expectedEdit.from && raw.expectedEdit.to ? { from: raw.expectedEdit.from, to: raw.expectedEdit.to, label: `${raw.expectedEdit.from}>${raw.expectedEdit.to}` } : null)
       : parseExpectedEdit(raw.expectedEdit)
@@ -173,7 +175,23 @@ export function normalizeSettings(raw = {}) {
 // File grouping, smart pairing, & sample numbering
 // ---------------------------------------------------------------------------
 
+export function isHiddenSystemFile(fileOrPath) {
+  const raw = typeof fileOrPath === 'string'
+    ? fileOrPath
+    : (fileOrPath?.webkitRelativePath || fileOrPath?._relativePath || fileOrPath?.name || '');
+  if (!raw) return false;
+  const parts = String(raw).split(/[/\\]/).filter(Boolean);
+  if (!parts.length) return false;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const seg = parts[i];
+    if (/^__macosx$/i.test(seg) || (seg.startsWith('.') && seg !== '.' && seg !== '..')) return true;
+  }
+  const base = parts[parts.length - 1] || '';
+  return /^__macosx$/i.test(base) || base.startsWith('._') || base === '.DS_Store' || /^thumbs\.db$/i.test(base) || /^desktop\.ini$/i.test(base);
+}
+
 export function isFastqName(name) {
+  if (isHiddenSystemFile(name)) return false;
   return FASTQ_EXT_RE.test(baseNameOf(name));
 }
 
@@ -700,7 +718,9 @@ function parseModernSettingRow(row, header, index) {
     padding: get('talePadding').trim(),
     primeEditedSequence: normalizeSeq(get('primeEditedSequence')),
     primeEdits: get('primeEdits').trim(),
-    primeIgnore: get('primeIgnore').trim()
+    primeIgnore: get('primeIgnore').trim(),
+    primeWindow: get('primeWindow').trim(),
+    primeScaffold: normalizeSeq(get('primeScaffold'))
   };
   values.type = inferAssayType(values);
   if (values.type === 'cas') {
@@ -714,7 +734,7 @@ function parseModernSettingRow(row, header, index) {
   const derived = deriveAssayFromValues(reference, { ...values, preferManualTargets: !!manualTargets }, manualTargets);
   const targetsText = formatTargetSet(derived.targets) || manualTargets;
   const rawSignal = get('signalMode').trim().toLowerCase();
-  const signalMode = ['all', 'substitution', 'indel', 'unwanted', 'intended'].includes(rawSignal) ? rawSignal : '';
+  const signalMode = ['all', 'substitution', 'indel', 'deletion', 'insertion', 'unwanted', 'intended'].includes(rawSignal) ? rawSignal : '';
   return {
     siteName: get('siteName').trim() || `Site ${index + 1}`,
     reference,
@@ -1049,15 +1069,19 @@ function synthesizeEditedSequenceFromManual(reference, rawEdits) {
       return null;
     }
   }
-  // Sort ascending and verify non-overlap so replacement slices compose unambiguously
-  const sorted = normalized.slice().sort((a, b) => (a.start ?? a.anchor) - (b.start ?? b.anchor));
-  for (let i = 1; i < sorted.length; i += 1) {
-    const prev = sorted[i - 1];
-    const curr = sorted[i];
-    if (prev.kind === 'ins' && curr.kind === 'ins' && prev.anchor === curr.anchor) return null;
-    if (prev.kind === 'ins' && curr.kind === 'replace' && prev.anchor >= curr.start && prev.anchor < curr.end) return null;
-    if (prev.kind === 'replace' && curr.kind === 'ins' && curr.anchor >= prev.start - 1 && curr.anchor <= prev.end) return null;
-    if (prev.kind === 'replace' && curr.kind === 'replace' && curr.start <= prev.end) return null;
+  // Sort ascending using the same coordinate key as desc (replace at start, insertion at anchor + 0.5)
+  const sorted = normalized.slice().sort((a, b) => (a.start ?? a.anchor + 0.5) - (b.start ?? b.anchor + 0.5));
+  let maxReplaceEnd = 0;
+  const seenInsAnchors = new Set();
+  for (const op of sorted) {
+    if (op.kind === 'replace') {
+      if (op.start <= maxReplaceEnd) return null;
+      maxReplaceEnd = op.end;
+    } else {
+      if (seenInsAnchors.has(op.anchor)) return null;
+      if (op.anchor < maxReplaceEnd) return null;
+      seenInsAnchors.add(op.anchor);
+    }
   }
   let seq = reference;
   const desc = normalized.slice().sort((a, b) => (b.start ?? b.anchor + 0.5) - (a.start ?? a.anchor + 0.5));
@@ -1109,7 +1133,7 @@ function canonicalizeManualPrimeEdit(reference, edit) {
   if (edit.type === 'delins' && edit.position >= 1 && edit.endPosition <= reference.length) {
     const synth = synthesizeEditedSequenceFromManual(reference, [edit]);
     if (synth) {
-      const aln = alignRead(reference, synth);
+      const aln = alignPrimeReferencePair(reference, synth, { forceForward: true });
       const collected = collectEdits(aln);
       return { edit: collected.items, warning: '', expanded: true };
     }
@@ -1117,24 +1141,392 @@ function canonicalizeManualPrimeEdit(reference, edit) {
   return { edit, warning: '' };
 }
 
+function gotohGlobalSmall(refMid, readMid) {
+  const n = refMid.length;
+  const m = readMid.length;
+  if (!n) return { alignedRef: '-'.repeat(m), alignedRead: readMid };
+  if (!m) return { alignedRef: refMid, alignedRead: '-'.repeat(n) };
+  const width = m + 1;
+  const gapOpen = ALIGNMENT_PARAMS.gapOpen;
+  const gapExtend = ALIGNMENT_PARAMS.gapExtend;
+  const NEG = DP_NEG_INF;
+  const M = new Int32Array((n + 1) * width).fill(NEG);
+  const D = new Int32Array((n + 1) * width).fill(NEG);
+  const I = new Int32Array((n + 1) * width).fill(NEG);
+  const trace = new Uint8Array((n + 1) * width);
+
+  M[0] = 0;
+  for (let i = 1; i <= n; i += 1) {
+    D[i * width] = gapOpen + (i - 1) * gapExtend;
+    trace[i * width] = ((i === 1 ? 0 : 1) << 2);
+  }
+  for (let j = 1; j <= m; j += 1) {
+    I[j] = gapOpen + (j - 1) * gapExtend;
+    trace[j] = ((j === 1 ? 0 : 2) << 4);
+  }
+
+  for (let i = 1; i <= n; i += 1) {
+    const row = i * width;
+    const prev = (i - 1) * width;
+    const rc = refMid[i - 1];
+    for (let j = 1; j <= m; j += 1) {
+      const dFromM = M[prev + j] + gapOpen;
+      const dFromD = D[prev + j] + gapExtend;
+      const dFromI = I[prev + j] + gapOpen;
+      let dBest = dFromM;
+      let dSrc = 0;
+      if (dFromD > dBest) { dBest = dFromD; dSrc = 1; }
+      if (dFromI > dBest) { dBest = dFromI; dSrc = 2; }
+      D[row + j] = dBest;
+
+      const iFromM = M[row + j - 1] + gapOpen;
+      const iFromI = I[row + j - 1] + gapExtend;
+      const iFromD = D[row + j - 1] + gapOpen;
+      let iBest = iFromM;
+      let iSrc = 0;
+      if (iFromI > iBest) { iBest = iFromI; iSrc = 2; }
+      if (iFromD > iBest) { iBest = iFromD; iSrc = 1; }
+      I[row + j] = iBest;
+
+      const mFromM = M[prev + j - 1];
+      const mFromD = D[prev + j - 1];
+      const mFromI = I[prev + j - 1];
+      let mBest = mFromM;
+      let mSrc = 0;
+      if (mFromD > mBest) { mBest = mFromD; mSrc = 1; }
+      if (mFromI > mBest) { mBest = mFromI; mSrc = 2; }
+      M[row + j] = mBest + basePairScore(rc, readMid[j - 1]);
+
+      trace[row + j] = (mSrc & 3) | ((dSrc & 3) << 2) | ((iSrc & 3) << 4);
+    }
+  }
+
+  const endIdx = n * width + m;
+  let state = 0;
+  let best = M[endIdx];
+  if (D[endIdx] > best) { best = D[endIdx]; state = 1; }
+  if (I[endIdx] > best) { state = 2; }
+
+  const outR = [];
+  const outQ = [];
+  let i = n;
+  let j = m;
+  while (i > 0 || j > 0) {
+    const packed = trace[i * width + j];
+    if (i > 0 && j > 0 && state === 0) {
+      outR.push(refMid[i - 1]);
+      outQ.push(readMid[j - 1]);
+      state = packed & 3;
+      i -= 1;
+      j -= 1;
+    } else if (i > 0 && (state === 1 || j === 0)) {
+      outR.push(refMid[i - 1]);
+      outQ.push('-');
+      state = (packed >> 2) & 3;
+      i -= 1;
+    } else {
+      outR.push('-');
+      outQ.push(readMid[j - 1]);
+      state = (packed >> 4) & 3;
+      j -= 1;
+    }
+  }
+  outR.reverse();
+  outQ.reverse();
+  return { alignedRef: outR.join(''), alignedRead: outQ.join('') };
+}
+
+function alignPrimeReferencePair(reference, editedSequence, opts = {}) {
+  const n = reference.length;
+  const rcEdited = reverseComplement(editedSequence);
+  let isReverse = false;
+  if (!opts.forceForward) {
+    const refIdx = buildRefIndex(reference, Math.min(7, Math.max(4, Math.floor(n / 4))));
+    const fwdHits = countKmerHits(editedSequence, refIdx, 1);
+    const revHits = countKmerHits(rcEdited, refIdx, 1);
+    isReverse = revHits > fwdHits;
+  }
+  const edSeq = isReverse ? rcEdited : editedSequence;
+  const orientation = isReverse ? 'reverse' : 'forward';
+  const m = edSeq.length;
+
+  // Shared exact prefix & suffix anchoring prevents semi-global clipping on large +150/-150 bp PE indels
+  const minLen = Math.min(n, m);
+  let p = 0;
+  while (p < minLen && reference[p] === edSeq[p]) p += 1;
+  let s = 0;
+  while (s < minLen - p && reference[n - 1 - s] === edSeq[m - 1 - s]) s += 1;
+
+  if (p >= 3 && s >= 3) {
+    const refMid = reference.slice(p, n - s);
+    const edMid = edSeq.slice(p, m - s);
+    let midAln = null;
+    if (!refMid.length && !edMid.length) {
+      midAln = { alignedRef: '', alignedRead: '' };
+    } else if (!refMid.length) {
+      midAln = { alignedRef: '-'.repeat(edMid.length), alignedRead: edMid };
+    } else if (!edMid.length) {
+      midAln = { alignedRef: refMid, alignedRead: '-'.repeat(refMid.length) };
+    } else if (refMid.length * edMid.length <= 250000) {
+      midAln = gotohGlobalSmall(refMid, edMid);
+    }
+    if (midAln) {
+      const rawRef = reference.slice(0, p) + midAln.alignedRef + reference.slice(n - s);
+      const rawRead = edSeq.slice(0, p) + midAln.alignedRead + edSeq.slice(m - s);
+      const norm = leftAlignStrings(rawRef, rawRead);
+      const metrics = computeAlignmentMetrics(norm.alignedRef, norm.alignedRead);
+      return {
+        alignedRef: norm.alignedRef,
+        alignedRead: norm.alignedRead,
+        orientation,
+        refStartOffset: 0,
+        identity: metrics.identity,
+        rawIdentity: metrics.rawIdentity,
+        refCoverage: 1,
+        editedForward: edSeq
+      };
+    }
+  }
+
+  if ((n + 1) * (m + 1) > MAX_DP_CELLS) {
+    return {
+      alignedRef: '',
+      alignedRead: '',
+      orientation,
+      refStartOffset: 0,
+      identity: 0,
+      rawIdentity: 0,
+      refCoverage: 0,
+      editedForward: edSeq,
+      dpOverflow: true
+    };
+  }
+
+  const aln = opts.forceForward
+    ? gotohSemiGlobal(reference, edSeq, 'forward', true)
+    : alignRead(reference, editedSequence);
+  return {
+    ...aln,
+    editedForward: aln.orientation === 'reverse' ? rcEdited : editedSequence
+  };
+}
+
+function collapseAdjacentIndels(rawRef, rawRead) {
+  const outRef = [];
+  const outRead = [];
+  const len = rawRef.length;
+  let k = 0;
+  while (k < len) {
+    if (rawRef[k] !== '-' && rawRead[k] !== '-') {
+      outRef.push(rawRef[k]);
+      outRead.push(rawRead[k]);
+      k += 1;
+      continue;
+    }
+    let end = k;
+    let hasDel = false;
+    let hasIns = false;
+    while (end < len && (rawRef[end] === '-' || rawRead[end] === '-')) {
+      if (rawRef[end] !== '-' && rawRead[end] === '-') hasDel = true;
+      else if (rawRef[end] === '-' && rawRead[end] !== '-') hasIns = true;
+      end += 1;
+    }
+    if (hasDel && hasIns) {
+      let subRef = '';
+      let subRead = '';
+      for (let t = k; t < end; t += 1) {
+        if (rawRef[t] !== '-') subRef += rawRef[t];
+        if (rawRead[t] !== '-') subRead += rawRead[t];
+      }
+      if (subRef.length * subRead.length <= 250000) {
+        const re = gotohGlobalSmall(subRef, subRead);
+        outRef.push(re.alignedRef);
+        outRead.push(re.alignedRead);
+      } else {
+        const shared = Math.min(subRef.length, subRead.length);
+        outRef.push(subRef.slice(0, shared));
+        outRead.push(subRead.slice(0, shared));
+        if (subRef.length > shared) {
+          outRef.push(subRef.slice(shared));
+          outRead.push('-'.repeat(subRef.length - shared));
+        } else if (subRead.length > shared) {
+          outRef.push('-'.repeat(subRead.length - shared));
+          outRead.push(subRead.slice(shared));
+        }
+      }
+    } else {
+      for (let t = k; t < end; t += 1) {
+        if (rawRef[t] === '-' && rawRead[t] === '-') continue;
+        outRef.push(rawRef[t]);
+        outRead.push(rawRead[t]);
+      }
+    }
+    k = end;
+  }
+  return { alignedRef: outRef.join(''), alignedRead: outRead.join('') };
+}
+
+function scoreAlignmentColumns(alignedRef, alignedRead) {
+  let first = -1;
+  let last = -1;
+  for (let k = 0; k < alignedRef.length; k += 1) {
+    if (alignedRef[k] !== '-' && alignedRead[k] !== '-') {
+      if (first === -1) first = k;
+      last = k;
+    }
+  }
+  if (first === -1) return DP_NEG_INF;
+  let score = 0;
+  let gapMode = 0; // 0: match/mm, 1: del, 2: ins
+  for (let k = first; k <= last; k += 1) {
+    const rb = alignedRef[k];
+    const qb = alignedRead[k];
+    if (rb === '-' && qb === '-') continue;
+    if (rb === '-' || qb === '-') {
+      const mode = qb === '-' ? 1 : 2;
+      score += (mode === gapMode) ? ALIGNMENT_PARAMS.gapExtend : ALIGNMENT_PARAMS.gapOpen;
+      gapMode = mode;
+    } else {
+      gapMode = 0;
+      if (rb === 'N' || qb === 'N') score += ALIGNMENT_PARAMS.neutralN;
+      else score += (rb === qb) ? ALIGNMENT_PARAMS.match : ALIGNMENT_PARAMS.mismatch;
+    }
+  }
+  return score;
+}
+
+export function composeAlignments(wtToEd, edToRead, referenceLength) {
+  const wStr = wtToEd.alignedRef;
+  const eStr = wtToEd.alignedRead;
+  const erStr = edToRead.alignedRef;
+  const rStr = edToRead.alignedRead;
+  const edSkip = edToRead.refStartOffset || 0;
+  const outW = [];
+  const outR = [];
+
+  let i = 0;
+  let edSkipped = 0;
+  while (i < wStr.length && edSkipped < edSkip) {
+    if (wStr[i] !== '-') {
+      outW.push(wStr[i]);
+      outR.push('-');
+    }
+    if (eStr[i] !== '-') edSkipped += 1;
+    i += 1;
+  }
+
+  let j = 0;
+  while (i < wStr.length || j < erStr.length) {
+    if (j < erStr.length && erStr[j] === '-') {
+      outW.push('-');
+      outR.push(rStr[j]);
+      j += 1;
+      continue;
+    }
+    if (i < wStr.length && eStr[i] === '-') {
+      outW.push(wStr[i]);
+      outR.push('-');
+      i += 1;
+      continue;
+    }
+    if (i < wStr.length && j < erStr.length) {
+      if (wStr[i] !== '-' || rStr[j] !== '-') {
+        outW.push(wStr[i]);
+        outR.push(rStr[j]);
+      }
+      i += 1;
+      j += 1;
+    } else if (i < wStr.length) {
+      if (wStr[i] !== '-') {
+        outW.push(wStr[i]);
+        outR.push('-');
+      }
+      i += 1;
+    } else {
+      outW.push('-');
+      outR.push(rStr[j]);
+      j += 1;
+    }
+  }
+
+  const collapsed = collapseAdjacentIndels(outW.join(''), outR.join(''));
+  const norm = leftAlignStrings(collapsed.alignedRef, collapsed.alignedRead);
+  const metrics = computeAlignmentMetrics(norm.alignedRef, norm.alignedRead);
+  const wtScore = scoreAlignmentColumns(norm.alignedRef, norm.alignedRead);
+  let firstRef = -1;
+  let lastRef = -1;
+  let rp = 0;
+  for (let k = 0; k < norm.alignedRef.length; k += 1) {
+    if (norm.alignedRef[k] !== '-') {
+      rp += 1;
+      if (norm.alignedRead[k] !== '-') {
+        if (firstRef === -1) firstRef = rp;
+        lastRef = rp;
+      }
+    }
+  }
+  const spanCoverage = firstRef !== -1 && referenceLength ? (lastRef - firstRef + 1) / referenceLength : 0;
+  const nonNCoverage = referenceLength ? Math.min(1, (metrics.nonNCoveredBases + metrics.deletedRefBases) / referenceLength) : 0;
+  const refCoverage = Math.min(spanCoverage, nonNCoverage);
+  return {
+    alignedRef: norm.alignedRef,
+    alignedRead: norm.alignedRead,
+    score: wtScore,
+    wtScore,
+    editedScore: edToRead.score,
+    editedIdentity: edToRead.identity,
+    orientation: edToRead.orientation,
+    refStartOffset: 0,
+    identity: metrics.identity,
+    rawIdentity: metrics.rawIdentity,
+    refCoverage,
+    alignedViaEditedRef: true
+  };
+}
+
+function summarizePrimeEditType(intendedEdits, netLenChange) {
+  if (!intendedEdits || !intendedEdits.length) return 'none';
+  const types = new Set(intendedEdits.map((e) => e.type));
+  if (types.size === 1) {
+    if (types.has('insertion')) return 'insertion';
+    if (types.has('deletion')) return 'deletion';
+    if (types.has('substitution')) return 'substitution';
+  }
+  if (types.has('insertion') && types.has('deletion')) return 'delins';
+  if (netLenChange > 0) return 'insertion+sub';
+  if (netLenChange < 0) return 'deletion+sub';
+  return 'complex';
+}
+
 export function buildPrimeModel(reference, values) {
   const intendedEdits = [];
   const warnings = [];
   const editedSequence = normalizeSeq(values.primeEditedSequence || '');
   let intendedEditedSequence = '';
+  let wtToEditedAln = null;
   if (editedSequence) {
     if (editedSequence.length < 20) {
       warnings.push('Prime editor mode: intended edited amplicon is shorter than 20 bp and was ignored.');
     } else {
-      intendedEditedSequence = editedSequence;
-      const alignment = alignRead(reference, editedSequence);
-      const edits = collectEdits(alignment).items;
-      intendedEdits.push(...edits);
-      if (alignment.orientation === 'reverse') {
-        warnings.push('Prime editor mode: intended edited amplicon matched the reverse-complement strand and was aligned accordingly.');
-      }
-      if (alignment.identity < 0.7) {
-        warnings.push('Prime editor mode: intended edited amplicon aligns poorly to the reference; check the sequence.');
+      const alignment = alignPrimeReferencePair(reference, editedSequence);
+      if (alignment.dpOverflow) {
+        warnings.push('Prime editor mode: intended edited amplicon is too long for pairwise alignment and was ignored.');
+      } else {
+        const matchedEdSeq = alignment.alignedRead.replace(/-/g, '');
+        if (alignment.refStartOffset === 0 && alignment.alignedRef.replace(/-/g, '').length === reference.length && matchedEdSeq.length >= 20) {
+          intendedEditedSequence = matchedEdSeq;
+          wtToEditedAln = { alignedRef: alignment.alignedRef, alignedRead: alignment.alignedRead };
+        } else {
+          intendedEditedSequence = alignment.editedForward || editedSequence;
+        }
+        const edits = collectEdits(alignment).items;
+        intendedEdits.push(...edits);
+        if (alignment.orientation === 'reverse') {
+          warnings.push('Prime editor mode: intended edited amplicon matched the reverse-complement strand and was aligned accordingly.');
+        }
+        if (alignment.identity < 0.7) {
+          warnings.push('Prime editor mode: intended edited amplicon aligns poorly to the reference; check the sequence.');
+        }
       }
     }
   }
@@ -1150,11 +1542,17 @@ export function buildPrimeModel(reference, values) {
         }
       }
     }
-    const compositeSeq = !editedSequence ? synthesizeEditedSequenceFromManual(reference, parsedManual.edits) : null;
+    const compositeSeq = !intendedEditedSequence ? synthesizeEditedSequenceFromManual(reference, parsedManual.edits) : null;
     if (compositeSeq) {
-      intendedEditedSequence = compositeSeq;
-      const compositeAln = alignRead(reference, compositeSeq);
-      intendedEdits.push(...collectEdits(compositeAln).items);
+      const compositeAln = alignPrimeReferencePair(reference, compositeSeq, { forceForward: true });
+      const matchedComposite = compositeAln.alignedRead.replace(/-/g, '');
+      if (!compositeAln.dpOverflow && compositeAln.refStartOffset === 0 && compositeAln.alignedRef.replace(/-/g, '').length === reference.length && matchedComposite.length >= 20) {
+        intendedEditedSequence = matchedComposite;
+        wtToEditedAln = { alignedRef: compositeAln.alignedRef, alignedRead: compositeAln.alignedRead };
+      } else {
+        intendedEditedSequence = compositeSeq;
+      }
+      if (!compositeAln.dpOverflow) intendedEdits.push(...collectEdits(compositeAln).items);
     } else {
       for (const rawEdit of parsedManual.edits) {
         const res = canonicalizeManualPrimeEdit(reference, rawEdit);
@@ -1178,20 +1576,59 @@ export function buildPrimeModel(reference, values) {
     warnings.push('Prime editor mode: no intended edits were defined; unwanted signal will count all non-ignored edits.');
   }
   const intendedPositions = new Set();
+  let minPos = Infinity;
+  let maxPos = 0;
   for (const edit of deduped) {
     const start = edit.position || 0;
     const end = edit.endPosition && edit.endPosition >= start ? edit.endPosition : start;
     if (!start) continue;
+    if (start < minPos) minPos = start;
+    if (end > maxPos) maxPos = end;
     for (let p = start; p <= end; p += 1) intendedPositions.add(p);
   }
+
+  // Optional PE quantification window (±N bp around intended edit span; 0 or blank = full amplicon)
+  const rawWin = values.primeWindow;
+  const parsedWin = (rawWin != null && String(rawWin).trim() !== '') ? Math.max(0, Math.min(200, Math.floor(Number(rawWin) || 0))) : 0;
+  const windowRange = (parsedWin > 0 && minPos <= maxPos && reference.length)
+    ? {
+      start: Math.max(1, minPos - parsedWin),
+      end: Math.min(reference.length, maxPos + parsedWin),
+      pad: parsedWin
+    }
+    : null;
+
+  const scaffoldSeq = normalizeSeq(values.primeScaffold || '');
+  const editedRef = intendedEditedSequence || '';
+  const netLengthChange = editedRef
+    ? (editedRef.length - reference.length)
+    : deduped.reduce((acc, e) => (
+      e.type === 'insertion'
+        ? acc + (e.length || (e.alt ? e.alt.length : 0))
+        : (e.type === 'deletion' ? acc - (e.length || ((e.endPosition || e.position) - e.position + 1)) : acc)
+    ), 0);
+  const editSummaryType = summarizePrimeEditType(deduped, netLengthChange);
+  const labels = deduped.map((e) => (e.type === 'insertion' && e.alt && e.alt.length > 10 ? `${e.position}ins+${e.alt.length}bp` : formatEditLabel(e)));
+  const previewText = deduped.length
+    ? `${netLengthChange > 0 ? `+${netLengthChange} bp` : (netLengthChange < 0 ? `${netLengthChange} bp` : '0 bp')} ${editSummaryType} (${labels.slice(0, 4).join(', ')}${labels.length > 4 ? `, +${labels.length - 4}` : ''})${windowRange ? ` · Window ${windowRange.start}–${windowRange.end} bp (±${windowRange.pad} bp)` : ' · Full amplicon'}`
+    : '';
+
   return {
     intendedEdits: deduped,
     intendedKeys: new Set(deduped.map(editKey)),
     intendedPositions,
     ignorePositions,
     ignoreText: values.primeIgnore || '',
-    editedSequenceLength: editedSequence.length || intendedEditedSequence.length,
-    intendedEditedSequence,
+    windowPad: parsedWin,
+    windowRange,
+    scaffoldSeq: scaffoldSeq.length >= 6 ? scaffoldSeq : '',
+    editedSequenceLength: editedRef.length,
+    intendedEditedSequence: editedRef,
+    editedRef,
+    wtToEditedAln,
+    netLengthChange,
+    editSummaryType,
+    previewText,
     refLength: reference.length,
     warnings
   };
@@ -1213,6 +1650,10 @@ export function classifyEdit(edit, primeModel) {
       }
     }
     if (allIgnored) return 'ignored';
+  }
+  if (primeModel.windowRange) {
+    const { start: wStart, end: wEnd } = primeModel.windowRange;
+    if (end < wStart || start > wEnd) return 'ignored';
   }
   return 'unwanted';
 }
@@ -1236,12 +1677,18 @@ export function deriveAssayFromValues(reference, values, manualTargetText) {
     const warning = primeModel.warnings.join(' ');
     return {
       targets,
-      source: `Prime editor - ${primeModel.intendedEdits.length ? `${primeModel.intendedEdits.length} intended edit(s)` : 'no intended edits'}${primeModel.ignorePositions.size ? ` - ${primeModel.ignorePositions.size} ignored position(s)` : ''}`,
+      source: `Prime editor - ${primeModel.intendedEdits.length ? `${primeModel.intendedEdits.length} intended edit(s)` : 'no intended edits'}${primeModel.windowRange ? ` - ±${primeModel.windowRange.pad} bp window` : ''}${primeModel.ignorePositions.size ? ` - ${primeModel.ignorePositions.size} ignored position(s)` : ''}`,
       warning,
       details: {
         intendedEditCount: primeModel.intendedEdits.length,
         intendedEdits: primeModel.intendedEdits.map(formatEditLabel),
         ignoreRegions: primeModel.ignoreText,
+        windowPad: primeModel.windowPad || 0,
+        windowRange: primeModel.windowRange,
+        scaffoldSeq: primeModel.scaffoldSeq || '',
+        netLengthChange: primeModel.netLengthChange || 0,
+        editSummaryType: primeModel.editSummaryType || 'none',
+        previewText: primeModel.previewText || '',
         editedAmpliconLength: primeModel.editedSequenceLength || 0
       },
       spacerRegion: null,
@@ -3691,6 +4138,8 @@ export function collectEdits(alignment) {
 export function getSignalReads(stat, mode) {
   if (mode === 'substitution') return stat.substitutionReads;
   if (mode === 'indel') return stat.indelReads != null ? stat.indelReads : (stat.deletionReads + stat.insertionReads);
+  if (mode === 'deletion') return stat.deletionReads || 0;
+  if (mode === 'insertion') return stat.insertionReads || 0;
   if (mode === 'intended') return stat.intendedEditReads || 0;
   if (mode === 'unwanted') return stat.unwantedEditReads || 0;
   return stat.editedReads;
@@ -3725,21 +4174,97 @@ function isIntendedEditObservable(ie, coveredStart, coveredEnd, nSet, refLength)
   }
   const startP = ie.position;
   const endP = ie.endPosition || ie.position;
-  if (coveredStart > startP || coveredEnd < endP) return false;
+  if (ie.type === 'deletion') {
+    const leftFlank = Math.max(1, startP - 1);
+    const rightFlank = refLength ? Math.min(refLength, endP + 1) : (endP + 1);
+    if (coveredStart > leftFlank || coveredEnd < rightFlank) return false;
+  } else if (coveredStart > startP || coveredEnd < endP) {
+    return false;
+  }
   for (let p = startP; p <= endP; p += 1) {
     if (nSet.has(p)) return false;
   }
   return true;
 }
 
-function classifyReadPrimeOutcome(edits, primeModel, refLength = 0) {
+function buildScaffoldMatcher(scafSeq, intendedEdits) {
+  if (!scafSeq || scafSeq.length < 6) return null;
+  // M-MLV RT polymerizes 3'->5' along the pegRNA, so readthrough past the RTT copies the 3' tail of the scaffold.
+  const tailLen = Math.min(16, scafSeq.length);
+  const tail = scafSeq.slice(-tailLen);
+  const rcTail = reverseComplement(tail);
+  const sixMers = new Set();
+  for (let i = 0; i <= tail.length - 6; i += 1) {
+    sixMers.add(tail.slice(i, i + 6));
+    sixMers.add(rcTail.slice(i, i + 6));
+  }
+  const tip4 = tail.slice(-4);
+  const rcTip4 = reverseComplement(tip4);
+  const tip5 = tail.slice(-5);
+  const rcTip5 = reverseComplement(tip5);
+  const intendedInsAlts = (intendedEdits || [])
+    .filter((e) => e.type === 'insertion' && e.alt && e.alt.length >= 2)
+    .map((e) => e.alt)
+    .sort((a, b) => b.length - a.length);
+  return { sixMers, tip4, rcTip4, tip5, rcTip5, intendedInsAlts };
+}
+
+function matchesScaffoldIncorporation(altSeq, matcher) {
+  if (!matcher || !altSeq || altSeq.length < 4) return false;
+  let residual = altSeq;
+  for (const ieAlt of matcher.intendedInsAlts) {
+    if (residual.length > ieAlt.length) {
+      if (residual.startsWith(ieAlt)) {
+        residual = residual.slice(ieAlt.length);
+        break;
+      }
+      if (residual.endsWith(ieAlt)) {
+        residual = residual.slice(0, residual.length - ieAlt.length);
+        break;
+      }
+    }
+  }
+  if (residual.length < 4) return false;
+  if (residual.length <= 5) {
+    return residual.startsWith(matcher.tip4) || residual.endsWith(matcher.tip4) ||
+      residual.startsWith(matcher.rcTip4) || residual.endsWith(matcher.rcTip4) ||
+      (residual.length === 5 && (residual === matcher.tip5 || residual === matcher.rcTip5));
+  }
+  if (residual.startsWith(matcher.tip5) || residual.endsWith(matcher.tip5) ||
+      residual.startsWith(matcher.rcTip5) || residual.endsWith(matcher.rcTip5)) {
+    return true;
+  }
+  for (let i = 0; i <= residual.length - 6; i += 1) {
+    if (matcher.sixMers.has(residual.slice(i, i + 6))) return true;
+  }
+  return false;
+}
+
+function classifyReadPrimeDetails(edits, primeModel, refLength = 0) {
   if (!primeModel || !primeModel.intendedEdits || !primeModel.intendedEdits.length) return null;
   const nSet = new Set(edits.nPositions || []);
   const coveredStart = edits.coveredStart || 0;
   const coveredEnd = edits.coveredEnd || 0;
+  const intendedInsAnchors = new Set();
   for (const ie of primeModel.intendedEdits) {
+    if (ie.type === 'insertion') intendedInsAnchors.add(ie.position);
     if (!isIntendedEditObservable(ie, coveredStart, coveredEnd, nSet, refLength)) {
-      return 'uncovered';
+      return { outcome: 'uncovered', hasUnwantedIndel: false };
+    }
+  }
+
+  // When a PE quantification window is active, require coverage of its non-ignored span
+  if (primeModel.windowRange) {
+    const ign = primeModel.ignorePositions;
+    let reqStart = Infinity;
+    let reqEnd = 0;
+    for (let p = primeModel.windowRange.start; p <= primeModel.windowRange.end; p += 1) {
+      if (ign && ign.has(p)) continue;
+      if (p < reqStart) reqStart = p;
+      if (p > reqEnd) reqEnd = p;
+    }
+    if (reqStart <= reqEnd && (coveredStart > reqStart || coveredEnd < reqEnd)) {
+      return { outcome: 'uncovered', hasUnwantedIndel: false };
     }
   }
 
@@ -3749,6 +4274,12 @@ function classifyReadPrimeOutcome(edits, primeModel, refLength = 0) {
   let unwantedSubs = 0;
 
   for (const edit of edits.items || []) {
+    if (edit.type === 'insertion' && String(edit.alt || '').includes('N')) {
+      if (intendedInsAnchors.has(edit.position)) {
+        return { outcome: 'uncovered', hasUnwantedIndel: false };
+      }
+      continue;
+    }
     const cls = classifyEdit(edit, primeModel);
     if (cls === 'intended') {
       matchedIntended.add(editKey(edit));
@@ -3761,33 +4292,37 @@ function classifyReadPrimeOutcome(edits, primeModel, refLength = 0) {
   const allIntended = matchedIntended.size === intendedKeys.size;
   const someIntended = matchedIntended.size > 0;
   const hasUnwanted = unwantedIndels + unwantedSubs > 0;
+  const hasUnwantedIndel = unwantedIndels > 0;
 
-  if (allIntended && !hasUnwanted) return 'pureIntended';
-  if (allIntended && hasUnwanted) return 'intendedWithUnwanted';
-  if (someIntended && !hasUnwanted) return 'partialIntended';
-  if (someIntended && hasUnwanted) return 'partialIntendedWithUnwanted';
-  if (unwantedIndels > 0) return 'unwantedIndel';
-  if (unwantedSubs > 0) return 'unwantedSub';
-  return 'unedited';
+  let outcome = 'unedited';
+  if (allIntended && !hasUnwanted) outcome = 'pureIntended';
+  else if (allIntended && hasUnwanted) outcome = 'intendedWithUnwanted';
+  else if (someIntended && !hasUnwanted) outcome = 'partialIntended';
+  else if (someIntended && hasUnwanted) outcome = 'partialIntendedWithUnwanted';
+  else if (unwantedIndels > 0) outcome = 'unwantedIndel';
+  else if (unwantedSubs > 0) outcome = 'unwantedSub';
+  return { outcome, hasUnwantedIndel };
 }
 
 export function recomputePrimeMetricsFromAlleles(sample, primeModel) {
   if (!sample || !sample.positionRows) return null;
   const refLen = sample.positionRows.length;
   const ignorePositions = primeModel && primeModel.ignorePositions ? primeModel.ignorePositions : null;
+  const windowRange = primeModel && primeModel.windowRange ? primeModel.windowRange : null;
 
   for (let i = 0; i < refLen; i += 1) {
     const row = sample.positionRows[i];
     row.intendedEditReads = 0;
     row.unwantedEditReads = 0;
-    row.ignoredRegion = !!(ignorePositions && ignorePositions.has(row.position));
+    row.ignoredRegion = Boolean(
+      (ignorePositions && ignorePositions.has(row.position)) ||
+      (windowRange && (row.position < windowRange.start || row.position > windowRange.end))
+    );
   }
 
   const hasPrime = !!(primeModel && primeModel.intendedEdits && primeModel.intendedEdits.length);
-  if (!hasPrime) {
-    if (sample.qc) sample.qc.primeSummary = null;
-    return null;
-  }
+  const scafSeq = hasPrime && primeModel.scaffoldSeq && primeModel.scaffoldSeq.length >= 6 ? primeModel.scaffoldSeq : '';
+  const scafMatcher = hasPrime ? buildScaffoldMatcher(scafSeq, primeModel.intendedEdits) : null;
 
   const counts = {
     pureIntendedReads: 0,
@@ -3796,8 +4331,10 @@ export function recomputePrimeMetricsFromAlleles(sample, primeModel) {
     partialIntendedWithUnwantedReads: 0,
     unwantedIndelReads: 0,
     unwantedSubReads: 0,
+    anyUnwantedIndelReads: 0,
     uneditedReads: 0,
-    uncoveredReads: 0
+    uncoveredReads: 0,
+    scaffoldIncorpReads: 0
   };
 
   for (const allele of sample.alleles || []) {
@@ -3807,6 +4344,7 @@ export function recomputePrimeMetricsFromAlleles(sample, primeModel) {
     const items = allele.edits || [];
     const intendedPos = new Set();
     const unwantedPos = new Set();
+    let hasScaffoldIncorp = false;
 
     for (const edit of items) {
       const cls = classifyEdit(edit, primeModel);
@@ -3823,21 +4361,38 @@ export function recomputePrimeMetricsFromAlleles(sample, primeModel) {
           else unwantedPos.add(p);
         }
       } else if (edit.type === 'insertion') {
-        const p = Math.max(1, Math.min(refLen, edit.position));
+        let p = Math.max(1, Math.min(refLen, edit.position));
         if (p < 1 || p > refLen || nPosSet.has(p) || String(edit.alt || '').includes('N')) continue;
-        if (cls === 'intended') intendedPos.add(p);
-        else unwantedPos.add(p);
+        if (cls === 'intended') {
+          intendedPos.add(p);
+        } else {
+          // If boundary insertion is anchored at wStart - 1 (spanning into wStart), attribute display to wStart
+          if (windowRange && p === windowRange.start - 1 && windowRange.start <= refLen && !nPosSet.has(windowRange.start)) {
+            p = windowRange.start;
+          }
+          unwantedPos.add(p);
+          if (scafMatcher && matchesScaffoldIncorporation(edit.alt, scafMatcher)) {
+            hasScaffoldIncorp = true;
+          }
+        }
       }
     }
 
     for (const p of intendedPos) sample.positionRows[p - 1].intendedEditReads += nReads;
     for (const p of unwantedPos) sample.positionRows[p - 1].unwantedEditReads += nReads;
 
-    const outcome = classifyReadPrimeOutcome(
+    if (!hasPrime) continue;
+
+    const details = classifyReadPrimeDetails(
       { items, coveredStart: allele.coveredStart, coveredEnd: allele.coveredEnd, nPositions: allele.nPositions || [] },
       primeModel,
       refLen
     );
+    const outcome = details ? details.outcome : null;
+    if (outcome !== 'uncovered') {
+      if (hasScaffoldIncorp) counts.scaffoldIncorpReads += nReads;
+      if (details && details.hasUnwantedIndel) counts.anyUnwantedIndelReads += nReads;
+    }
     if (outcome === 'pureIntended') counts.pureIntendedReads += nReads;
     else if (outcome === 'intendedWithUnwanted') counts.intendedWithUnwantedReads += nReads;
     else if (outcome === 'partialIntended') counts.partialIntendedReads += nReads;
@@ -3848,28 +4403,213 @@ export function recomputePrimeMetricsFromAlleles(sample, primeModel) {
     else if (outcome === 'uncovered') counts.uncoveredReads += nReads;
   }
 
+  if (!hasPrime) {
+    if (sample.qc) sample.qc.primeSummary = null;
+    return null;
+  }
+
   const alignedReads = sample.qc?.alignedReads ?? (sample.alleles || []).reduce((s, a) => s + (a.nReads || 0), 0);
   const evaluableReads = Math.max(0, alignedReads - counts.uncoveredReads);
   const unwantedOnlyReads = counts.unwantedIndelReads + counts.unwantedSubReads;
+  const totalIntendedReads = counts.pureIntendedReads + counts.intendedWithUnwantedReads;
   const pct = (val, den) => (den ? (val / den) * 100 : 0);
+  const pureCi = wilsonCI95(counts.pureIntendedReads, evaluableReads);
+  const unwantedIndelCi = wilsonCI95(counts.unwantedIndelReads, evaluableReads);
+  const anyUnwantedIndelCi = wilsonCI95(counts.anyUnwantedIndelReads, evaluableReads);
+  const pePurityDenom = counts.pureIntendedReads + counts.anyUnwantedIndelReads;
 
   const summary = {
     ...counts,
+    totalIntendedReads,
     unwantedOnlyReads,
     evaluableReads,
     alignedReads,
     pureIntendedPct: pct(counts.pureIntendedReads, evaluableReads),
+    pureIntendedCiLow: pureCi.pctLow,
+    pureIntendedCiHigh: pureCi.pctHigh,
+    totalIntendedPct: pct(totalIntendedReads, evaluableReads),
     intendedWithUnwantedPct: pct(counts.intendedWithUnwantedReads, evaluableReads),
     partialIntendedPct: pct(counts.partialIntendedReads, evaluableReads),
     partialIntendedWithUnwantedPct: pct(counts.partialIntendedWithUnwantedReads, evaluableReads),
     unwantedIndelPct: pct(counts.unwantedIndelReads, evaluableReads),
+    unwantedIndelCiLow: unwantedIndelCi.pctLow,
+    unwantedIndelCiHigh: unwantedIndelCi.pctHigh,
+    anyUnwantedIndelPct: pct(counts.anyUnwantedIndelReads, evaluableReads),
+    anyUnwantedIndelCiLow: anyUnwantedIndelCi.pctLow,
+    anyUnwantedIndelCiHigh: anyUnwantedIndelCi.pctHigh,
     unwantedSubPct: pct(counts.unwantedSubReads, evaluableReads),
     unwantedOnlyPct: pct(unwantedOnlyReads, evaluableReads),
     uneditedPct: pct(counts.uneditedReads, evaluableReads),
-    uncoveredPct: pct(counts.uncoveredReads, alignedReads)
+    uncoveredPct: pct(counts.uncoveredReads, alignedReads),
+    scaffoldIncorpPct: pct(counts.scaffoldIncorpReads, evaluableReads),
+    pePurityPct: pePurityDenom ? pct(counts.pureIntendedReads, pePurityDenom) : 0,
+    editToIndelRatio: counts.anyUnwantedIndelReads > 0 ? (counts.pureIntendedReads / counts.anyUnwantedIndelReads) : null,
+    windowPad: primeModel.windowPad || 0,
+    windowRange: windowRange ? { ...windowRange } : null,
+    hasScaffoldCheck: !!scafSeq,
+    editSummaryType: primeModel.editSummaryType || 'none',
+    netLengthChange: primeModel.netLengthChange || 0
   };
   if (sample.qc) sample.qc.primeSummary = summary;
   return summary;
+}
+
+function summarizeIndelScope(alleles, scopeMin, scopeMax, intendedKeys) {
+  let alignedReads = 0;
+  let pureDeletionReads = 0;
+  let pureInsertionReads = 0;
+  let complexDelInsReads = 0;
+  let frameshiftReads = 0;
+  let inframeReads = 0;
+  const netCounts = new Map();
+  const delEvents = new Map();
+  const insEvents = new Map();
+
+  for (const allele of alleles || []) {
+    const nReads = allele.nReads || 0;
+    if (!nReads) continue;
+    alignedReads += nReads;
+    let delLen = 0;
+    let insLen = 0;
+    let hasDel = false;
+    let hasIns = false;
+    const seenDel = new Set();
+    const seenIns = new Set();
+
+    for (const edit of allele.edits || []) {
+      if (edit.type !== 'deletion' && edit.type !== 'insertion') continue;
+      const eStart = edit.position || 0;
+      const eEnd = edit.type === 'insertion' ? (eStart + 1) : (edit.endPosition ?? eStart);
+      if (scopeMin > 0 && scopeMax > 0 && (eEnd < scopeMin || eStart > scopeMax)) continue;
+      const len = edit.length || (edit.type === 'deletion' ? (eEnd - eStart + 1) : (edit.alt ? edit.alt.length : 1));
+      const key = editKey(edit);
+      if (edit.type === 'deletion') {
+        hasDel = true;
+        delLen += len;
+        if (!seenDel.has(key)) {
+          seenDel.add(key);
+          const cur = delEvents.get(key) || {
+            type: 'deletion',
+            position: eStart,
+            endPosition: eEnd,
+            length: len,
+            sequence: edit.ref || '',
+            label: formatEditLabel(edit),
+            isIntended: !!(intendedKeys && intendedKeys.has(key)),
+            reads: 0
+          };
+          cur.reads += nReads;
+          delEvents.set(key, cur);
+        }
+      } else {
+        hasIns = true;
+        insLen += len;
+        if (!seenIns.has(key)) {
+          seenIns.add(key);
+          const cur = insEvents.get(key) || {
+            type: 'insertion',
+            position: eStart,
+            endPosition: eStart,
+            length: len,
+            sequence: edit.alt || '',
+            label: formatEditLabel(edit),
+            isIntended: !!(intendedKeys && intendedKeys.has(key)),
+            reads: 0
+          };
+          cur.reads += nReads;
+          insEvents.set(key, cur);
+        }
+      }
+    }
+
+    if (hasDel && hasIns) complexDelInsReads += nReads;
+    else if (hasDel) pureDeletionReads += nReads;
+    else if (hasIns) pureInsertionReads += nReads;
+
+    if (hasDel || hasIns) {
+      const net = insLen - delLen;
+      netCounts.set(net, (netCounts.get(net) || 0) + nReads);
+      if (Math.abs(net) % 3 !== 0) frameshiftReads += nReads;
+      else inframeReads += nReads;
+    }
+  }
+
+  const anyDeletionReads = pureDeletionReads + complexDelInsReads;
+  const anyInsertionReads = pureInsertionReads + complexDelInsReads;
+  const anyIndelReads = pureDeletionReads + pureInsertionReads + complexDelInsReads;
+  const noIndelReads = Math.max(0, alignedReads - anyIndelReads);
+  const pct = (v, d) => (d ? (v / d) * 100 : 0);
+  const sortEvents = (map) => Array.from(map.values())
+    .sort((a, b) => b.reads - a.reads)
+    .slice(0, 15)
+    .map((ev) => ({ ...ev, pct: pct(ev.reads, alignedReads) }));
+
+  return {
+    alignedReads,
+    pureDeletionReads,
+    pureDeletionPct: pct(pureDeletionReads, alignedReads),
+    pureInsertionReads,
+    pureInsertionPct: pct(pureInsertionReads, alignedReads),
+    complexDelInsReads,
+    complexDelInsPct: pct(complexDelInsReads, alignedReads),
+    anyDeletionReads,
+    anyDeletionPct: pct(anyDeletionReads, alignedReads),
+    anyInsertionReads,
+    anyInsertionPct: pct(anyInsertionReads, alignedReads),
+    anyIndelReads,
+    anyIndelPct: pct(anyIndelReads, alignedReads),
+    noIndelReads,
+    noIndelPct: pct(noIndelReads, alignedReads),
+    frameshiftReads,
+    frameshiftOfAlignedPct: pct(frameshiftReads, alignedReads),
+    frameshiftOfIndelPct: pct(frameshiftReads, anyIndelReads),
+    inframeReads,
+    inframeOfAlignedPct: pct(inframeReads, alignedReads),
+    delToInsRatio: anyInsertionReads > 0 ? (anyDeletionReads / anyInsertionReads) : null,
+    indelDistribution: Array.from(netCounts.entries()).map(([size, reads]) => ({ size, reads })).sort((a, b) => a.size - b.size),
+    topDeletions: sortEvents(delEvents),
+    topInsertions: sortEvents(insEvents)
+  };
+}
+
+export function computeIndelBreakdownFromAlleles(sample, targets, primeModel = null, windowPad = 5) {
+  if (!sample) return null;
+  const intendedKeys = primeModel && primeModel.intendedKeys ? primeModel.intendedKeys : null;
+  const refLen = sample.positionRows ? sample.positionRows.length : 0;
+  let scopeMin = 0;
+  let scopeMax = 0;
+  let scopeLabel = 'Full amplicon';
+
+  if (primeModel && primeModel.windowRange) {
+    scopeMin = primeModel.windowRange.start;
+    scopeMax = primeModel.windowRange.end;
+    scopeLabel = `PE window (${scopeMin}–${scopeMax} bp, ±${primeModel.windowRange.pad} bp)`;
+  } else if (targets && targets.size) {
+    let minT = Infinity;
+    let maxT = 0;
+    for (const p of targets) {
+      if (p < minT) minT = p;
+      if (p > maxT) maxT = p;
+    }
+    if (minT <= maxT) {
+      scopeMin = Math.max(1, minT - windowPad);
+      scopeMax = refLen ? Math.min(refLen, maxT + windowPad) : (maxT + windowPad);
+      scopeLabel = `Target window ±${windowPad} bp (${scopeMin}–${scopeMax} bp)`;
+    }
+  }
+
+  const full = summarizeIndelScope(sample.alleles, 0, 0, intendedKeys);
+  const scoped = (scopeMin > 0 && scopeMax > 0)
+    ? summarizeIndelScope(sample.alleles, scopeMin, scopeMax, intendedKeys)
+    : full;
+  return {
+    scopeLabel,
+    hasScopedWindow: scopeMin > 0 && scopeMax > 0,
+    scopeMin,
+    scopeMax,
+    scoped,
+    full
+  };
 }
 
 export function computeBaseEditPurityFromAlleles(sample, targets, expectedEdit) {
@@ -3955,10 +4695,12 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
   const yieldFn = options.yieldFn || null;
   const isCancelled = options.isCancelled || null;
   const refIndex = options.refIndex || buildRefIndex(reference);
-  const refIndex9 = reference.length >= 60 ? buildRefIndex(reference, 9) : null;
+  const prefilterK = reference.length >= 60 ? 9 : (reference.length >= 40 ? 7 : 0);
+  const refIndexPre = prefilterK ? buildRefIndex(reference, prefilterK) : null;
+  const refRc = reverseComplement(reference);
   const minIdentity = normalizeFraction(settings.minIdentity ?? 0.8, 0.8);
   const minCoverage = normalizeFraction(settings.minCoverage ?? 0.7, 0.7);
-  const useKmerPrefilter = Boolean(refIndex9 && minIdentity >= 0.70 && minCoverage >= 0.30);
+  const useKmerPrefilter = Boolean(refIndexPre && minIdentity >= 0.70 && minCoverage >= 0.30);
 
   const stats = Array.from({ length: reference.length }, (_, idx) => ({
     position: idx + 1,
@@ -3998,25 +4740,96 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
   let identityWeight = 0;
 
   const primeModel = settings.primeModel || null;
+  const hasDualRef = Boolean(primeModel && primeModel.editedRef && primeModel.wtToEditedAln && primeModel.editedRef !== reference);
+  const editedRef = hasDualRef ? primeModel.editedRef : '';
+  const editedRefRc = hasDualRef ? reverseComplement(editedRef) : '';
+  const editedRefIndex = hasDualRef ? buildRefIndex(editedRef) : null;
+  const edPrefilterK = hasDualRef ? (editedRef.length >= 60 ? 9 : (editedRef.length >= 40 ? 7 : 0)) : 0;
+  const editedRefIndexPre = edPrefilterK ? buildRefIndex(editedRef, edPrefilterK) : null;
+  const largePrimeIndel = hasDualRef && Math.abs(editedRef.length - reference.length) >= 6;
   const uniqueRows = Array.from(parsedGroup.unique.values()).sort((a, b) => b.count - a.count);
 
   for (let idx = 0; idx < uniqueRows.length; idx += 1) {
     if (isCancelled && isCancelled()) throw new Error('Analysis was canceled.');
+    if (onProgress && idx > 0 && idx % 32 === 0) {
+      onProgress(uniqueRows.length ? idx / uniqueRows.length : 1);
+      if (yieldFn) await yieldFn();
+    }
     const row = uniqueRows[idx];
+    let cachedRevSeq = null;
+    let cachedEdHit = null;
     if (useKmerPrefilter && row.sequence.length >= 40) {
-      const fwd9 = countKmerHits(row.sequence, refIndex9, 1);
-      if (fwd9 <= 1) {
-        const rev9 = countKmerHits(reverseComplement(row.sequence), refIndex9, 1);
-        if (rev9 <= 1) {
-          lowIdentityReads += row.count;
-          continue;
+      const fwdHit = countKmerHits(row.sequence, refIndexPre, 1);
+      if (fwdHit <= 1) {
+        cachedRevSeq = reverseComplement(row.sequence);
+        const revHit = countKmerHits(cachedRevSeq, refIndexPre, 1);
+        if (revHit <= 1) {
+          cachedEdHit = editedRefIndexPre
+            ? Math.max(countKmerHits(row.sequence, editedRefIndexPre, 1), countKmerHits(cachedRevSeq, editedRefIndexPre, 1))
+            : 0;
+          if (cachedEdHit <= 1) {
+            lowIdentityReads += row.count;
+            continue;
+          }
         }
       }
     }
-    const alignment = alignRead(reference, row.sequence, refIndex);
 
-    // Check identity first, then coverage so every excluded read goes to exactly one bucket
-    if (alignment.identity < minIdentity) {
+    let alignment;
+    if (hasDualRef && (row.sequence === editedRef || row.sequence === editedRefRc)) {
+      // Exact match to intended PE edited amplicon -> O(1) zero-clipping exact WT alignment
+      const orient = row.sequence === editedRef ? 'forward' : 'reverse';
+      const exactMetrics = computeAlignmentMetrics(primeModel.wtToEditedAln.alignedRef, primeModel.wtToEditedAln.alignedRead);
+      alignment = {
+        alignedRef: primeModel.wtToEditedAln.alignedRef,
+        alignedRead: primeModel.wtToEditedAln.alignedRead,
+        score: scoreAlignmentColumns(primeModel.wtToEditedAln.alignedRef, primeModel.wtToEditedAln.alignedRead),
+        orientation: orient,
+        refStartOffset: 0,
+        identity: exactMetrics.identity,
+        editedIdentity: 1,
+        rawIdentity: exactMetrics.rawIdentity,
+        refCoverage: 1,
+        alignedViaEditedRef: true
+      };
+    } else {
+      alignment = alignRead(reference, row.sequence, refIndex);
+      const isNearExactWt = row.sequence === reference || row.sequence === refRc || (
+        alignment.identity >= 0.97 &&
+        (alignment.refCoverage ?? 0) >= 0.999 &&
+        alignment.score >= reference.length * ALIGNMENT_PARAMS.match - 10
+      );
+      if (
+        hasDualRef &&
+        !isNearExactWt &&
+        (largePrimeIndel || alignment.identity < minIdentity || (alignment.refCoverage ?? 1) < 0.999 || alignment.score < reference.length * 1.5)
+      ) {
+        let shouldTryEd = true;
+        if (editedRefIndexPre && row.sequence.length >= 40) {
+          if (cachedEdHit == null) {
+            const revSeq = cachedRevSeq || reverseComplement(row.sequence);
+            cachedEdHit = Math.max(countKmerHits(row.sequence, editedRefIndexPre, 1), countKmerHits(revSeq, editedRefIndexPre, 1));
+          }
+          if (cachedEdHit <= 1) shouldTryEd = false;
+        }
+        if (shouldTryEd) {
+          const edAln = alignRead(editedRef, row.sequence, editedRefIndex);
+          if (edAln.identity >= minIdentity && (edAln.refCoverage ?? 0) >= minCoverage) {
+            const composed = composeAlignments(primeModel.wtToEditedAln, edAln, reference.length);
+            const rescuedClip = composed.refCoverage > (alignment.refCoverage ?? 0) + 0.01;
+            const wtScoreOk = composed.wtScore >= alignment.score;
+            const edMuchBetterId = edAln.identity >= Math.max(minIdentity, alignment.identity + 0.03);
+            if (composed.refCoverage >= minCoverage && (rescuedClip || wtScoreOk || edMuchBetterId)) {
+              alignment = composed;
+            }
+          }
+        }
+      }
+    }
+
+    // Check identity first (honoring exact/near-exact match to intended editedRef for multi-base recodings), then coverage
+    const effectiveIdentity = Math.max(alignment.identity, alignment.editedIdentity ?? 0);
+    if (effectiveIdentity < minIdentity) {
       lowIdentityReads += row.count;
       continue;
     }
@@ -4027,7 +4840,7 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
 
     const edits = collectEdits(alignment);
     alignedReads += row.count;
-    totalIdentity += alignment.identity * row.count;
+    totalIdentity += effectiveIdentity * row.count;
     identityWeight += row.count;
     if (!edits.hasIndel) {
       noIndelReads += row.count;
@@ -4122,7 +4935,7 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
       nReads: row.count,
       ratio: 0,
       orientation: alignment.orientation,
-      identity: alignment.identity,
+      identity: effectiveIdentity,
       refCoverage: alignment.refCoverage,
       editSignature: edits.signature || 'WT',
       mismatchCount: edits.mismatchCount,
@@ -4134,11 +4947,6 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
       nPositions: edits.nPositions,
       edits: edits.items
     });
-
-    if (onProgress && idx % 32 === 0) {
-      onProgress(uniqueRows.length ? idx / uniqueRows.length : 1);
-      if (yieldFn) await yieldFn();
-    }
   }
 
   alleles.sort((a, b) => b.nReads - a.nReads);
@@ -4223,7 +5031,8 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
       unpairedReads: parsedGroup.pairStats ? parsedGroup.pairStats.unpairedReads : 0,
       meanIdentity: identityWeight ? totalIdentity / identityWeight : 0,
       primeSummary: null,
-      baseEditPurity: null
+      baseEditPurity: null,
+      indelSummary: null
     },
     indelDistribution: Array.from(indelSizeCounts.entries()).map(([size, reads]) => ({ size, reads })).sort((a, b) => a.size - b.size),
     positionRows: rows,
@@ -4241,6 +5050,7 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
   });
   sampleResult.maxPercent = Math.max(0, ...rows.map((row) => row.percent));
   sampleResult.qc.baseEditPurity = computeBaseEditPurityFromAlleles(sampleResult, settings.targets, settings.expectedEdit);
+  sampleResult.qc.indelSummary = computeIndelBreakdownFromAlleles(sampleResult, settings.targets, primeModel);
 
   return sampleResult;
 }
@@ -4309,16 +5119,21 @@ export function recomputeSampleSignal(sample, settings) {
   const expectedEdit = settings.expectedEdit || null;
   const primeModel = settings.primeModel || null;
   recomputePrimeMetricsFromAlleles(sample, primeModel);
+  const windowRange = primeModel && primeModel.windowRange ? primeModel.windowRange : null;
   sample.positionRows.forEach((row) => {
     row.displayReads = getSignalReads(row, signalMode);
     row.percent = row.denominator ? Math.min(100, row.displayReads / row.denominator * 100) : 0;
     row.expectedEditReads = getExpectedEditReads(row, expectedEdit);
     row.expectedEditPercent = row.denominator ? Math.min(100, row.expectedEditReads / row.denominator * 100) : 0;
-    row.ignoredRegion = !!(primeModel && primeModel.ignorePositions && primeModel.ignorePositions.has(row.position));
+    row.ignoredRegion = Boolean(
+      (primeModel && primeModel.ignorePositions && primeModel.ignorePositions.has(row.position)) ||
+      (windowRange && (row.position < windowRange.start || row.position > windowRange.end))
+    );
   });
   sample.maxPercent = Math.max(0, ...sample.positionRows.map((row) => row.percent));
   if (sample.qc) {
     sample.qc.baseEditPurity = computeBaseEditPurityFromAlleles(sample, settings.targets, expectedEdit);
+    sample.qc.indelSummary = computeIndelBreakdownFromAlleles(sample, settings.targets, primeModel);
   }
 
   // Refresh depth warning based on alignedReads
@@ -4385,6 +5200,11 @@ export function serializePrimeModel(model) {
     intendedEdits: (model.intendedEdits || []).map(formatEditLabel),
     ignoredPositions: Array.from(model.ignorePositions || []).sort((a, b) => a - b),
     ignoreRegions: model.ignoreText || '',
+    windowPad: model.windowPad || 0,
+    windowRange: model.windowRange || null,
+    scaffoldSeq: model.scaffoldSeq || '',
+    netLengthChange: model.netLengthChange || 0,
+    editSummaryType: model.editSummaryType || 'none',
     editedAmpliconLength: model.editedSequenceLength || 0
   };
 }
@@ -4417,6 +5237,8 @@ export function getRunSites(run) {
 export function getSignalLabel(mode) {
   if (mode === 'substitution') return 'Base substitution (%)';
   if (mode === 'indel') return 'Indel-only edit rate';
+  if (mode === 'deletion') return 'Deletion-only edit rate';
+  if (mode === 'insertion') return 'Insertion-only edit rate';
   if (mode === 'intended') return 'Prime editor intended edit rate';
   if (mode === 'unwanted') return 'Prime editor unwanted edit rate';
   return 'Substitution + indel edit rate';
@@ -4425,6 +5247,8 @@ export function getSignalLabel(mode) {
 export function getFigureLegendLabel(mode) {
   if (mode === 'substitution') return 'Base substitution (%)';
   if (mode === 'indel') return 'Indel (%)';
+  if (mode === 'deletion') return 'Deletion (%)';
+  if (mode === 'insertion') return 'Insertion (%)';
   if (mode === 'intended') return 'Intended edit (%)';
   if (mode === 'unwanted') return 'Unwanted edit (%)';
   return 'Edit (%)';
@@ -4691,6 +5515,15 @@ export function buildSampleSummaryCsv(run, labelFor = (s) => s) {
     'be_product_purity_pct', 'be_expected_pure_reads', 'be_expected_with_byproduct_reads', 'be_byproduct_only_reads',
     'pe_partial_with_unwanted_reads', 'pe_partial_with_unwanted_pct', 'pe_uncovered_reads', 'pe_evaluable_reads',
     'trimmed_bases', 'phred_offset',
+    'pe_pure_ci95_low_pct', 'pe_pure_ci95_high_pct',
+    'pe_unwanted_indel_reads', 'pe_unwanted_indel_pct',
+    'pe_any_unwanted_indel_reads', 'pe_any_unwanted_indel_pct',
+    'pe_unwanted_sub_reads', 'pe_unwanted_sub_pct',
+    'pe_purity_vs_indel_pct', 'pe_edit_to_indel_ratio',
+    'pe_scaffold_incorp_reads', 'pe_scaffold_incorp_pct', 'pe_window_bp',
+    'scoped_pure_del_reads', 'scoped_pure_del_pct',
+    'scoped_pure_ins_reads', 'scoped_pure_ins_pct',
+    'scoped_del_ins_reads', 'scoped_del_ins_pct', 'scoped_any_indel_pct',
     'warnings'
   ];
   const rows = [];
@@ -4733,6 +5566,8 @@ export function buildSampleSummaryCsv(run, labelFor = (s) => s) {
 
       const pe = sample.qc.primeSummary;
       const be = sample.qc.baseEditPurity || (expected ? computeBaseEditPurityFromAlleles(sample, targets, expected) : null);
+      const ind = sample.qc.indelSummary || computeIndelBreakdownFromAlleles(sample, targets, site.settings.primeModel);
+      const indScope = ind ? ind.scoped : null;
       const anyIndelReads = sample.qc.anyIndelReads || 0;
       const aligned = sample.qc.alignedReads || 0;
       const anyIndelPct = aligned ? (anyIndelReads / aligned * 100) : 0;
@@ -4800,8 +5635,67 @@ export function buildSampleSummaryCsv(run, labelFor = (s) => s) {
         pe ? (pe.evaluableReads ?? aligned) : '',
         sample.qc.trimmedBases || 0,
         sample.qc.phredOffset || 33,
+        pe ? (pe.pureIntendedCiLow ?? '') : '',
+        pe ? (pe.pureIntendedCiHigh ?? '') : '',
+        pe ? pe.unwantedIndelReads : '',
+        pe ? pe.unwantedIndelPct : '',
+        pe ? (pe.anyUnwantedIndelReads ?? pe.unwantedIndelReads) : '',
+        pe ? (pe.anyUnwantedIndelPct ?? pe.unwantedIndelPct) : '',
+        pe ? pe.unwantedSubReads : '',
+        pe ? pe.unwantedSubPct : '',
+        pe ? pe.pePurityPct : '',
+        pe && pe.editToIndelRatio != null ? pe.editToIndelRatio : '',
+        pe ? (pe.scaffoldIncorpReads || 0) : '',
+        pe ? (pe.scaffoldIncorpPct || 0) : '',
+        pe ? (pe.windowPad || 0) : '',
+        indScope ? indScope.pureDeletionReads : '',
+        indScope ? indScope.pureDeletionPct : '',
+        indScope ? indScope.pureInsertionReads : '',
+        indScope ? indScope.pureInsertionPct : '',
+        indScope ? indScope.complexDelInsReads : '',
+        indScope ? indScope.complexDelInsPct : '',
+        indScope ? indScope.anyIndelPct : '',
         (sample.warnings || []).join('; ')
       ]);
+    }
+  }
+  return toCsv(header, rows);
+}
+
+export function buildIndelEventsCsv(run, labelFor = (s) => s, scopeMode = 'scoped') {
+  const header = [
+    'site', 'sample', 'label', 'scope', 'event_type', 'start_pos', 'end_pos',
+    'length_bp', 'sequence', 'canonical_label', 'is_intended',
+    'reads', 'aligned_reads', 'percent', 'frame_class'
+  ];
+  const rows = [];
+  for (const site of getRunSites(run)) {
+    const targets = site.settings.targets || new Set();
+    for (const sample of site.samples) {
+      const ind = sample.qc.indelSummary || computeIndelBreakdownFromAlleles(sample, targets, site.settings.primeModel);
+      const bucket = scopeMode === 'full' ? ind.full : ind.scoped;
+      const scopeName = scopeMode === 'full' ? 'full_amplicon' : ind.scopeLabel;
+      const combined = [...(bucket.topDeletions || []), ...(bucket.topInsertions || [])]
+        .sort((a, b) => b.reads - a.reads);
+      for (const ev of combined) {
+        rows.push([
+          site.siteName,
+          sample.sample,
+          labelFor(sample.sample),
+          scopeName,
+          ev.type,
+          ev.position,
+          ev.endPosition,
+          ev.length,
+          ev.sequence,
+          ev.label,
+          ev.isIntended ? 'true' : 'false',
+          ev.reads,
+          bucket.alignedReads,
+          ev.pct,
+          ev.length % 3 === 0 ? 'in-frame' : 'frameshift'
+        ]);
+      }
     }
   }
   return toCsv(header, rows);
@@ -4902,6 +5796,7 @@ export function buildSummaryJson(run, activeSite, labelFor = (s) => s, options =
     targetWindowTable: 'target_window_table.csv',
     substitutionMatrix: 'substitution_matrix.csv',
     alleleSpectrumTable: 'allele_spectrum_table.csv',
+    indelEventsTable: 'indel_events_table.csv',
     legacyMutationSummary: 'summary.mutations.csv',
     legacyPerPositionSummary: 'summary.nonX_per_pos.mutations.csv',
     qcReadCounts: 'qc_read_counts.csv',
@@ -5557,7 +6452,10 @@ export function buildBaseCompositionSvg(site, sample, options = {}) {
 export function buildIndelDistributionSvg(site, sample, options = {}) {
   if (!site || !sample) return '';
   const labelFor = options.labelFor || ((s) => s);
-  const denom = sample.qc.alignedReads || 1;
+  const useScoped = options.scope === 'scoped' && sample.qc?.indelSummary?.hasScopedWindow;
+  const indBucket = useScoped ? sample.qc.indelSummary.scoped : null;
+  const distSource = indBucket ? (indBucket.indelDistribution || []) : (sample.indelDistribution || []);
+  const denom = (indBucket ? indBucket.alignedReads : sample.qc.alignedReads) || 1;
   const bins = new Map();
   for (let s = -20; s <= 20; s += 1) {
     if (s !== 0) bins.set(s, 0);
@@ -5565,7 +6463,7 @@ export function buildIndelDistributionSvg(site, sample, options = {}) {
   let lt20 = 0;
   let gt20 = 0;
   let balancedZero = 0;
-  for (const item of sample.indelDistribution || []) {
+  for (const item of distSource) {
     if (item.size < -20) lt20 += item.reads;
     else if (item.size > 20) gt20 += item.reads;
     else if (item.size === 0) balancedZero += item.reads;
@@ -5591,15 +6489,17 @@ export function buildIndelDistributionSvg(site, sample, options = {}) {
   const plotH = 180;
   const width = Math.max(660, left + plotW + right);
   const height = top + plotH + bottom;
-  const anyIndels = sample.qc.anyIndelReads || 0;
+  const anyIndels = indBucket ? indBucket.anyIndelReads : (sample.qc.anyIndelReads || 0);
+  const fsReads = indBucket ? indBucket.frameshiftReads : (sample.qc.frameshiftIndelReads || 0);
   const fsText = anyIndels
-    ? `, Frameshift ${formatPct((sample.qc.frameshiftIndelReads || 0) / anyIndels * 100, 1)}%`
+    ? `, Frameshift ${formatPct(fsReads / anyIndels * 100, 1)}%`
     : '';
+  const scopeTag = useScoped ? ` [${sample.qc.indelSummary.scopeMin}–${sample.qc.indelSummary.scopeMax} bp]` : '';
 
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Indel size distribution">`;
   svg += '<rect width="100%" height="100%" fill="#ffffff"/>';
   svg += '<style>.t{font:700 14px Arial,sans-serif;fill:#18212b}.ax{font:700 10px Arial,sans-serif;fill:#5d6b78}.lg{font:700 11px Arial,sans-serif;fill:#18212b}</style>';
-  svg += `<text x="${left}" y="25" class="t">${escapeHtml(site.siteName)} — ${escapeHtml(labelFor(sample.sample))} Indel Length Distribution (${formatInt(anyIndels)} indel reads, ${formatPct(anyIndels / denom * 100, 2)}%${fsText})</text>`;
+  svg += `<text x="${left}" y="25" class="t">${escapeHtml(site.siteName)} — ${escapeHtml(labelFor(sample.sample))} Indel Length Distribution${escapeHtml(scopeTag)} (${formatInt(anyIndels)} indel reads, ${formatPct(anyIndels / denom * 100, 2)}%${fsText})</text>`;
 
   for (let i = 0; i <= 4; i += 1) {
     const val = (maxPct / 4) * i;
@@ -5623,6 +6523,190 @@ export function buildIndelDistributionSvg(site, sample, options = {}) {
   });
 
   svg += `<text x="${left + plotW / 2}" y="${height - 14}" text-anchor="middle" class="ax">Net indel size per read (bp: negative = deletion, positive = insertion)</text>`;
+  svg += '</svg>';
+  return svg;
+}
+
+export function buildDelInsProfileSvg(site, sample, options = {}) {
+  if (!site || !sample) return '';
+  const labelFor = options.labelFor || ((s) => s);
+  const range = options.fullRange
+    ? { start: 1, end: site.reference.length }
+    : alleleReportRange(site, Number(options.padding) || 12);
+  const rows = [];
+  for (let p = range.start; p <= range.end; p += 1) {
+    const r = sample.positionRows[p - 1];
+    if (r) rows.push(r);
+  }
+  if (!rows.length) return '';
+
+  const delPcts = rows.map((r) => (r.denominator ? Math.min(100, (r.deletionReads || 0) / r.denominator * 100) : 0));
+  const insPcts = rows.map((r) => (r.denominator ? Math.min(100, (r.insertionReads || 0) / r.denominator * 100) : 0));
+  const maxVal = Math.max(5, Math.ceil(Math.max(...delPcts, ...insPcts) * 1.15));
+
+  const left = 64;
+  const right = 24;
+  const top = 46;
+  const halfH = 96;
+  const midGap = 24;
+  const bottom = 46;
+  const barW = Math.max(6, Math.min(20, Math.floor(680 / rows.length)));
+  const gap = rows.length > 60 ? 1 : 2;
+  const plotW = rows.length * (barW + gap);
+  const width = Math.max(660, left + plotW + right);
+  const zeroDelY = top + halfH;
+  const zeroInsY = zeroDelY + midGap;
+  const height = zeroInsY + halfH + bottom;
+  const targets = site.settings.targets || new Set();
+
+  let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Deletion vs Insertion position profile">`;
+  svg += '<rect width="100%" height="100%" fill="#ffffff"/>';
+  svg += '<style>.t{font:700 14px Arial,sans-serif;fill:#18212b}.ax{font:700 10px Arial,sans-serif;fill:#5d6b78}.bx{font:700 9px Courier New,monospace;fill:#18212b}.lg{font:700 11px Arial,sans-serif;fill:#18212b}</style>';
+  svg += `<text x="${left}" y="25" class="t">${escapeHtml(site.siteName)} — ${escapeHtml(labelFor(sample.sample))} Deletion vs Insertion Profile (${range.start}–${range.end} bp)</text>`;
+
+  // Grid lines for Deletion (upward) & Insertion (downward)
+  [0, 0.5, 1].forEach((frac) => {
+    const val = maxVal * frac;
+    const dy = zeroDelY - frac * halfH;
+    const iy = zeroInsY + frac * halfH;
+    svg += `<line x1="${left}" y1="${dy.toFixed(1)}" x2="${left + plotW}" y2="${dy.toFixed(1)}" stroke="${frac === 0 ? '#94a3b8' : '#e2e8f0'}" stroke-width="1"/>`;
+    svg += `<text x="${left - 8}" y="${(dy + 3).toFixed(1)}" text-anchor="end" class="ax">${formatPct(val, 1)}%</text>`;
+    svg += `<line x1="${left}" y1="${iy.toFixed(1)}" x2="${left + plotW}" y2="${iy.toFixed(1)}" stroke="${frac === 0 ? '#94a3b8' : '#e2e8f0'}" stroke-width="1"/>`;
+    if (frac > 0) svg += `<text x="${left - 8}" y="${(iy + 3).toFixed(1)}" text-anchor="end" class="ax">${formatPct(val, 1)}%</text>`;
+  });
+
+  rows.forEach((row, idx) => {
+    const x = left + idx * (barW + gap);
+    const dp = delPcts[idx];
+    const ip = insPcts[idx];
+    if (targets.has(row.position)) {
+      svg += `<rect x="${x - 0.5}" y="${top}" width="${barW + 1}" height="${halfH * 2 + midGap}" fill="#fef2f2" opacity="0.65"/>`;
+    }
+    if (dp > 0) {
+      const h = Math.max(1.5, (dp / maxVal) * halfH);
+      svg += `<rect x="${x}" y="${(zeroDelY - h).toFixed(2)}" width="${barW}" height="${h.toFixed(2)}" fill="#b42318"><title>Pos ${row.position} (${row.refBase}) Deletion: ${formatInt(row.deletionReads)}/${formatInt(row.denominator)} (${formatPct(dp, 2)}%)</title></rect>`;
+    }
+    if (ip > 0) {
+      const h = Math.max(1.5, (ip / maxVal) * halfH);
+      svg += `<rect x="${x}" y="${zeroInsY.toFixed(2)}" width="${barW}" height="${h.toFixed(2)}" fill="#2468b3"><title>Pos ${row.position} (${row.refBase}) Insertion: ${formatInt(row.insertionReads)}/${formatInt(row.denominator)} (${formatPct(ip, 2)}%)</title></rect>`;
+    }
+    if (barW >= 8) {
+      svg += `<text x="${x + barW / 2}" y="${zeroDelY + 15}" text-anchor="middle" class="bx" fill="${targets.has(row.position) ? '#b42318' : '#334155'}">${escapeHtml(row.refBase)}</text>`;
+    }
+    const tickStep = rows.length > 80 ? 10 : 5;
+    if (idx === 0 || idx === rows.length - 1 || (row.position % tickStep === 0 && idx >= 2 && idx <= rows.length - 3)) {
+      svg += `<text x="${x + barW / 2}" y="${zeroInsY + halfH + 15}" text-anchor="middle" class="ax">${row.position}</text>`;
+    }
+  });
+
+  const ly = height - 16;
+  svg += `<rect x="${left}" y="${ly - 9}" width="11" height="11" fill="#b42318" rx="2"/><text x="${left + 15}" y="${ly}" class="lg">Deletion % (top)</text>`;
+  svg += `<rect x="${left + 140}" y="${ly - 9}" width="11" height="11" fill="#2468b3" rx="2"/><text x="${left + 155}" y="${ly}" class="lg">Insertion % (bottom)</text>`;
+  svg += `<rect x="${left + 305}" y="${ly - 9}" width="11" height="11" fill="#fef2f2" stroke="#b42318" stroke-width="1" rx="2"/><text x="${left + 320}" y="${ly}" class="lg">Target / PE positions</text>`;
+  svg += '</svg>';
+  return svg;
+}
+
+export function buildPrimeOutcomeSummarySvg(site, options = {}) {
+  if (!site || !site.samples || !site.samples.length) return '';
+  const peSamples = site.samples.filter((s) => s.qc && s.qc.primeSummary);
+  if (!peSamples.length) return '';
+  const labelFor = options.labelFor || ((s) => s);
+  const ordered = options.sortByPure
+    ? peSamples.slice().sort((a, b) => (b.qc.primeSummary.pureIntendedPct || 0) - (a.qc.primeSummary.pureIntendedPct || 0))
+    : peSamples;
+
+  const maxLabelUnits = Math.max(8, ...ordered.map((s) => {
+    const lbl = clip(labelFor(s.sample), 24);
+    let u = 0;
+    for (const ch of lbl) u += ch.charCodeAt(0) > 0x7f ? 1.7 : 1;
+    return u;
+  }));
+  const left = Math.min(230, Math.max(120, Math.ceil(maxLabelUnits * 7.2 + 22)));
+  const barW = 360;
+  const rightStatsW = 245;
+  const right = 20;
+  const top = 56;
+  const rowH = 26;
+  const bottom = 46;
+  const width = left + barW + rightStatsW + right;
+  const height = top + ordered.length * rowH + bottom;
+  const firstPe = ordered[0].qc.primeSummary;
+  const winTag = firstPe.windowRange
+    ? `Window ${firstPe.windowRange.start}–${firstPe.windowRange.end} bp (±${firstPe.windowRange.pad} bp)`
+    : 'Full amplicon';
+
+  const colors = {
+    pure: '#0f6f8f',
+    intendedUnw: '#d97706',
+    partial: '#7c3aed',
+    unwIndel: '#b42318',
+    unwSub: '#94a3b8'
+  };
+
+  let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Prime Editing efficiency summary">`;
+  svg += '<rect width="100%" height="100%" fill="#ffffff"/>';
+  svg += '<style>.t{font:700 14px Arial,sans-serif;fill:#18212b}.sub{font:600 11px Arial,sans-serif;fill:#5d6b78}.lbl{font:700 11px Arial,sans-serif;fill:#18212b}.ax{font:700 10px Arial,sans-serif;fill:#5d6b78}.stat{font:700 10.5px Consolas,monospace;fill:#18212b}.inbar{font:700 10px Arial,sans-serif;fill:#ffffff}.lg{font:700 10.5px Arial,sans-serif;fill:#18212b}</style>';
+  svg += `<text x="${left}" y="22" class="t">${escapeHtml(site.siteName)} — Prime Editing Efficiency (${escapeHtml(winTag)})</text>`;
+  svg += `<text x="${left + barW + 22}" y="44" class="ax">Pure PE% | Any Unw Indel% | Edit:Indel</text>`;
+
+  // Vertical grid lines 0..100%
+  [0, 25, 50, 75, 100].forEach((p) => {
+    const gx = left + (p / 100) * barW;
+    svg += `<line x1="${gx.toFixed(1)}" y1="${top}" x2="${gx.toFixed(1)}" y2="${top + ordered.length * rowH}" stroke="#e2e8f0" stroke-width="1"/>`;
+    svg += `<text x="${gx.toFixed(1)}" y="${top - 6}" text-anchor="middle" class="ax">${p}%</text>`;
+  });
+
+  ordered.forEach((sample, idx) => {
+    const pe = sample.qc.primeSummary;
+    const y = top + idx * rowH;
+    const barY = y + 4;
+    const barH = rowH - 8;
+    const lbl = clip(labelFor(sample.sample), 24);
+    svg += `<text x="${left - 10}" y="${y + rowH * 0.65}" text-anchor="end" class="lbl">${escapeHtml(lbl)}</text>`;
+    svg += `<rect x="${left}" y="${barY}" width="${barW}" height="${barH}" fill="#f1f5f9" rx="2"/>`;
+
+    const segs = [
+      { key: 'pure', pct: pe.pureIntendedPct || 0, label: `Pure Intended PE: ${formatPct(pe.pureIntendedPct, 2)}% (95% CI ${formatPct(pe.pureIntendedCiLow, 2)}–${formatPct(pe.pureIntendedCiHigh, 2)}%, ${formatInt(pe.pureIntendedReads)}/${formatInt(pe.evaluableReads)})` },
+      { key: 'intendedUnw', pct: pe.intendedWithUnwantedPct || 0, label: `Intended + Unwanted: ${formatPct(pe.intendedWithUnwantedPct, 2)}% (${formatInt(pe.intendedWithUnwantedReads)})` },
+      { key: 'partial', pct: (pe.partialIntendedPct || 0) + (pe.partialIntendedWithUnwantedPct || 0), label: `Partial Intended: ${formatPct((pe.partialIntendedPct || 0) + (pe.partialIntendedWithUnwantedPct || 0), 2)}%` },
+      { key: 'unwIndel', pct: pe.unwantedIndelPct || 0, label: `Unwanted Indel: ${formatPct(pe.unwantedIndelPct, 2)}% (${formatInt(pe.unwantedIndelReads)})` },
+      { key: 'unwSub', pct: pe.unwantedSubPct || 0, label: `Unwanted Sub: ${formatPct(pe.unwantedSubPct, 2)}% (${formatInt(pe.unwantedSubReads)})` }
+    ];
+    let cx = left;
+    for (const seg of segs) {
+      if (seg.pct <= 0) continue;
+      const w = Math.min(left + barW - cx, (seg.pct / 100) * barW);
+      if (w <= 0) continue;
+      svg += `<rect x="${cx.toFixed(2)}" y="${barY}" width="${w.toFixed(2)}" height="${barH}" fill="${colors[seg.key]}"><title>${escapeHtml(lbl)} — ${escapeHtml(seg.label)}</title></rect>`;
+      if (seg.key === 'pure' && w >= 42) {
+        svg += `<text x="${(cx + w / 2).toFixed(1)}" y="${barY + barH - 5}" text-anchor="middle" class="inbar">${formatPct(seg.pct, 1)}%</text>`;
+      }
+      cx += w;
+    }
+
+    const anyIndelPctVal = pe.anyUnwantedIndelPct ?? pe.unwantedIndelPct ?? 0;
+    const ratioTxt = pe.editToIndelRatio != null
+      ? `${pe.editToIndelRatio >= 100 ? '>99' : pe.editToIndelRatio.toFixed(1)}x`
+      : (pe.pureIntendedReads > 0 ? '∞' : '--');
+    svg += `<text x="${left + barW + 22}" y="${y + rowH * 0.65}" class="stat">${formatPct(pe.pureIntendedPct, 1).padStart(5)}% | ${formatPct(anyIndelPctVal, 1).padStart(5)}% | ${escapeHtml(ratioTxt)}</text>`;
+  });
+
+  // Legend
+  let lx = left;
+  const ly = height - 16;
+  [
+    ['Pure PE', colors.pure],
+    ['PE + Unw', colors.intendedUnw],
+    ['Partial', colors.partial],
+    ['Unw Indel', colors.unwIndel],
+    ['Unw Sub', colors.unwSub]
+  ].forEach(([text, col]) => {
+    svg += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" fill="${col}" rx="2"/>`;
+    svg += `<text x="${lx + 14}" y="${ly}" class="lg">${text}</text>`;
+    lx += text.length * 6.5 + 30;
+  });
+
   svg += '</svg>';
   return svg;
 }
@@ -5659,7 +6743,18 @@ export function buildReport(run, activeSite, labelFor = (s) => s) {
   const primeRows = sites.flatMap((site) => site.samples.flatMap((sample) => {
     const pe = sample.qc.primeSummary;
     if (!pe) return [];
-    return `| ${site.siteName} | ${labelFor(sample.sample)} | ${formatPct(pe.pureIntendedPct, 2)}% (${pe.pureIntendedReads}) | ${formatPct(pe.intendedWithUnwantedPct, 2)}% (${pe.intendedWithUnwantedReads}) | ${formatPct(pe.partialIntendedPct, 2)}% (${pe.partialIntendedReads}) | ${formatPct(pe.partialIntendedWithUnwantedPct || 0, 2)}% (${pe.partialIntendedWithUnwantedReads || 0}) | ${formatPct(pe.unwantedOnlyPct, 2)}% (${pe.unwantedOnlyReads}) | ${formatPct(pe.uneditedPct, 2)}% (${pe.uneditedReads}) | ${pe.uncoveredReads || 0} / ${pe.evaluableReads ?? pe.alignedReads} |`;
+    const ratio = pe.editToIndelRatio != null ? `${pe.editToIndelRatio.toFixed(1)}x` : (pe.pureIntendedReads > 0 ? '∞' : '--');
+    const partialPct = (pe.partialIntendedPct || 0) + (pe.partialIntendedWithUnwantedPct || 0);
+    const partialReads = (pe.partialIntendedReads || 0) + (pe.partialIntendedWithUnwantedReads || 0);
+    const anyUnwIndelPct = pe.anyUnwantedIndelPct ?? pe.unwantedIndelPct ?? 0;
+    const anyUnwIndelReads = pe.anyUnwantedIndelReads ?? pe.unwantedIndelReads ?? 0;
+    return `| ${site.siteName} | ${labelFor(sample.sample)} | ${formatPct(pe.pureIntendedPct, 2)}% (${formatPct(pe.pureIntendedCiLow, 2)}–${formatPct(pe.pureIntendedCiHigh, 2)}%, ${pe.pureIntendedReads}) | ${formatPct(pe.intendedWithUnwantedPct, 2)}% (${pe.intendedWithUnwantedReads}) | ${formatPct(partialPct, 2)}% (${partialReads}) | ${formatPct(pe.unwantedIndelPct, 2)}% (${pe.unwantedIndelReads}) | ${formatPct(anyUnwIndelPct, 2)}% (${anyUnwIndelReads}) | ${formatPct(pe.unwantedSubPct, 2)}% (${pe.unwantedSubReads}) | ${formatPct(pe.pePurityPct, 1)}% (${ratio}) | ${formatPct(pe.uneditedPct, 2)}% (${pe.uneditedReads}) | ${pe.uncoveredReads || 0} / ${pe.evaluableReads ?? pe.alignedReads} |`;
+  }));
+  const indelBreakdownRows = sites.flatMap((site) => site.samples.flatMap((sample) => {
+    const ind = sample.qc.indelSummary;
+    if (!ind) return [];
+    const sc = ind.scoped;
+    return `| ${site.siteName} | ${labelFor(sample.sample)} | ${ind.scopeLabel} | ${formatPct(sc.pureDeletionPct, 2)}% (${sc.pureDeletionReads}) | ${formatPct(sc.pureInsertionPct, 2)}% (${sc.pureInsertionReads}) | ${formatPct(sc.complexDelInsPct, 2)}% (${sc.complexDelInsReads}) | ${formatPct(sc.anyIndelPct, 2)}% (${sc.anyIndelReads}) | ${formatPct(sc.frameshiftOfIndelPct, 1)}% |`;
   }));
   const sampleRows = sites.flatMap((site) => site.samples.map((sample) => `| ${site.siteName} | ${sample.sample} | ${labelFor(sample.sample)} | ${sample.qc.passedReads} | ${sample.qc.alignedReads} | ${sample.qc.lowIdentityReads} | ${sample.qc.lowCoverageReads || 0} | ${sample.qc.uniqueReads} | ${formatPct(sample.qc.meanQuality, 2)} | ${formatPct(sample.qc.meanIdentity * 100, 2)}% | ${formatPct(sample.maxPercent, 3)}% | ${sample.warnings.join('; ') || 'OK'} |`));
 
@@ -5710,9 +6805,17 @@ export function buildReport(run, activeSite, labelFor = (s) => s) {
     ...(primeRows.length ? [
       '## Prime Editing Read-Level Classification',
       '',
-      '| site | sample | pure intended | intended + unwanted | partial (clean) | partial + unwanted | unwanted only | unedited WT | uncovered / evaluable |',
-      '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+      '| site | sample | pure intended (Wilson 95% CI) | intended + unwanted | partial | unwanted indel only | any unwanted indel | unwanted sub | PE purity (Edit:Indel) | unedited WT | uncovered / evaluable |',
+      '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
       ...primeRows,
+      ''
+    ] : []),
+    ...(indelBreakdownRows.length ? [
+      '## Insertion & Deletion Read-Level Breakdown',
+      '',
+      '| site | sample | scope | pure deletion | pure insertion | del + ins | total indel | frameshift (% of indels) |',
+      '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |',
+      ...indelBreakdownRows,
       ''
     ] : []),
     '## Sample Summary',
@@ -5788,18 +6891,46 @@ export function buildHtmlReport(run, activeSite, options = {}) {
   const primeSummaryRows = sites.flatMap((site) => site.samples.flatMap((sample) => {
     const pe = sample.qc.primeSummary;
     if (!pe) return [];
+    const ratio = pe.editToIndelRatio != null ? `${pe.editToIndelRatio.toFixed(1)}x` : (pe.pureIntendedReads > 0 ? '∞' : '--');
+    const partialPct = (pe.partialIntendedPct || 0) + (pe.partialIntendedWithUnwantedPct || 0);
+    const partialReads = (pe.partialIntendedReads || 0) + (pe.partialIntendedWithUnwantedReads || 0);
+    const anyUnwIndelPct = pe.anyUnwantedIndelPct ?? pe.unwantedIndelPct ?? 0;
+    const anyUnwIndelReads = pe.anyUnwantedIndelReads ?? pe.unwantedIndelReads ?? 0;
     return htmlRow([
       site.siteName,
       labelFor(sample.sample),
-      `${formatPct(pe.pureIntendedPct, 2)}% (${formatInt(pe.pureIntendedReads)})`,
+      `${formatPct(pe.pureIntendedPct, 2)}% (${formatPct(pe.pureIntendedCiLow, 2)}–${formatPct(pe.pureIntendedCiHigh, 2)}%, ${formatInt(pe.pureIntendedReads)})`,
       `${formatPct(pe.intendedWithUnwantedPct, 2)}% (${formatInt(pe.intendedWithUnwantedReads)})`,
-      `${formatPct(pe.partialIntendedPct, 2)}% (${formatInt(pe.partialIntendedReads)})`,
-      `${formatPct(pe.partialIntendedWithUnwantedPct || 0, 2)}% (${formatInt(pe.partialIntendedWithUnwantedReads || 0)})`,
-      `${formatPct(pe.unwantedOnlyPct, 2)}% (${formatInt(pe.unwantedOnlyReads)})`,
+      `${formatPct(partialPct, 2)}% (${formatInt(partialReads)})`,
+      `${formatPct(pe.unwantedIndelPct, 2)}% (${formatInt(pe.unwantedIndelReads)})`,
+      `${formatPct(anyUnwIndelPct, 2)}% (${formatInt(anyUnwIndelReads)})`,
+      `${formatPct(pe.unwantedSubPct, 2)}% (${formatInt(pe.unwantedSubReads)})`,
+      `${formatPct(pe.pePurityPct, 1)}% (${ratio})`,
       `${formatPct(pe.uneditedPct, 2)}% (${formatInt(pe.uneditedReads)})`,
       `${formatInt(pe.uncoveredReads || 0)} / ${formatInt(pe.evaluableReads ?? pe.alignedReads)}`
     ]);
   })).join('');
+
+  const indelBreakdownRows = sites.flatMap((site) => site.samples.flatMap((sample) => {
+    const ind = sample.qc.indelSummary;
+    if (!ind) return [];
+    const sc = ind.scoped;
+    return htmlRow([
+      site.siteName,
+      labelFor(sample.sample),
+      ind.scopeLabel,
+      `${formatPct(sc.pureDeletionPct, 2)}% (${formatInt(sc.pureDeletionReads)})`,
+      `${formatPct(sc.pureInsertionPct, 2)}% (${formatInt(sc.pureInsertionReads)})`,
+      `${formatPct(sc.complexDelInsPct, 2)}% (${formatInt(sc.complexDelInsReads)})`,
+      `${formatPct(sc.anyIndelPct, 2)}% (${formatInt(sc.anyIndelReads)})`,
+      `${formatPct(sc.frameshiftOfIndelPct, 1)}%`
+    ]);
+  })).join('');
+
+  const primeOutcomeSvg = sites.map((site) => {
+    const svg = buildPrimeOutcomeSummarySvg(site, { labelFor });
+    return svg ? `<div class="site-figure">${sites.length > 1 ? `<h3>${escapeHtml(site.siteName)}</h3>` : ''}${svg}</div>` : '';
+  }).join('');
 
   const sampleRows = sites.flatMap((site) => site.samples.map((sample) => htmlRow([
     site.siteName,
@@ -5877,7 +7008,9 @@ export function buildHtmlReport(run, activeSite, options = {}) {
     </section>
     ${expectedSummaryRows ? `<section><h2>Expected Edit Summary</h2><table><thead><tr><th>site</th><th>sample</th><th>model</th><th>expected reads</th><th>covered target reads</th><th>current-target rate (Wilson 95% CI)</th><th>top expected position</th></tr></thead><tbody>${expectedSummaryRows}</tbody></table></section>` : ''}
     ${bePurityRows ? `<section><h2>Base Editing Read-Level Product Purity</h2><table><thead><tr><th>site</th><th>sample</th><th>edit</th><th>pure expected</th><th>expected + byproduct</th><th>byproduct only</th><th>product purity</th></tr></thead><tbody>${bePurityRows}</tbody></table></section>` : ''}
-    ${primeSummaryRows ? `<section><h2>Prime Editing Read-Level Classification</h2><table><thead><tr><th>site</th><th>sample</th><th>pure intended</th><th>intended + unwanted</th><th>partial (clean)</th><th>partial + unwanted</th><th>unwanted only</th><th>unedited WT</th><th>uncovered / evaluable</th></tr></thead><tbody>${primeSummaryRows}</tbody></table></section>` : ''}
+    ${primeOutcomeSvg ? `<section class="figure"><h2>Prime Editing Efficiency Summary</h2>${primeOutcomeSvg}</section>` : ''}
+    ${primeSummaryRows ? `<section><h2>Prime Editing Read-Level Classification</h2><table><thead><tr><th>site</th><th>sample</th><th>pure intended (Wilson 95% CI)</th><th>intended + unwanted</th><th>partial</th><th>unwanted indel only</th><th>any unwanted indel</th><th>unwanted sub</th><th>PE purity (Edit:Indel)</th><th>unedited WT</th><th>uncovered / evaluable</th></tr></thead><tbody>${primeSummaryRows}</tbody></table></section>` : ''}
+    ${indelBreakdownRows ? `<section><h2>Insertion &amp; Deletion Read-Level Breakdown</h2><table><thead><tr><th>site</th><th>sample</th><th>scope</th><th>pure deletion</th><th>pure insertion</th><th>del + ins</th><th>total indel</th><th>frameshift (% of indels)</th></tr></thead><tbody>${indelBreakdownRows}</tbody></table></section>` : ''}
     <section>
       <h2>Sample Summary</h2>
       <table><thead><tr><th>site</th><th>sample</th><th>label</th><th>QC-passed</th><th>aligned</th><th>low-identity</th><th>low-coverage</th><th>unique alleles</th><th>mean Q</th><th>mean identity</th><th>max edit</th><th>warnings</th></tr></thead><tbody>${sampleRows}</tbody></table>
@@ -5907,6 +7040,8 @@ export function buildSettingTemplateCsv() {
     'prime_edited_amplicon_sequence',
     'prime_intended_edits',
     'prime_ignore_regions',
+    'prime_window',
+    'prime_scaffold',
     'expected_edit',
     'signal_mode',
     'sample_start',
@@ -5924,7 +7059,7 @@ export function buildSettingTemplateCsv() {
       PUBLIC_BENCHMARK.spacer,
       PUBLIC_BENCHMARK.pam,
       spreadsheetText(PUBLIC_BENCHMARK.spacerWindow),
-      '', '', '', '', '', '', '',
+      '', '', '', '', '', '', '', '', '',
       PUBLIC_BENCHMARK.expectedEdit,
       'substitution',
       '', '', '', 'joined',
@@ -5940,7 +7075,7 @@ export function buildSettingTemplateCsv() {
       'TGACGATCTG',
       '',
       0,
-      '', '', '', '',
+      '', '', '', '', '', '',
       'all',
       '', '', '', 'joined',
       'TALE left/right binding sites annotate the spacer. Fill target_positions only for exact target bases.'
@@ -5953,17 +7088,19 @@ export function buildSettingTemplateCsv() {
       '', '', '', '', '', '', '', '',
       'G16A',
       spreadsheetText('1-8'),
+      15,
+      '',
       '',
       'unwanted',
       '', '', '', 'joined',
-      'Prime editor mode separates intended edits (G16A) from unwanted edits and supports read-level PE quantification.'
+      'Prime editor mode separates intended edits (G16A) from unwanted edits with ±15 bp quantification window.'
     ],
     [
       'custom_window_site',
       DEMO_REF,
       '16,19,35',
       'custom',
-      '', '', '', '', '', '', '', '', '', '', '',
+      '', '', '', '', '', '', '', '', '', '', '', '', '',
       'all',
       '', '', '', 'raw',
       'Custom mode uses target_positions directly. Blank assay fields are ignored.'

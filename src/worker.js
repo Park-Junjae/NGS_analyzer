@@ -49,6 +49,7 @@ function normalizeSiteConfig(raw) {
     reference: raw.reference,
     sampleStart: raw.sampleStart ?? null,
     sampleEnd: raw.sampleEnd ?? null,
+    expectedSampleCount: raw.expectedSampleCount ?? null,
     settings
   };
 }
