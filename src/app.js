@@ -308,6 +308,7 @@ function applyFormSnapshot(snap) {
   if (snap.minQ != null) els.minQ.value = snap.minQ;
   if (snap.minBaseQ != null) els.minBaseQ.value = snap.minBaseQ;
   if (snap.trimQ != null && els.trimQ) els.trimQ.value = snap.trimQ;
+  else if (els.trimQ) els.trimQ.value = '0';
   if (snap.minLen != null) els.minLen.value = snap.minLen;
   if (snap.readLimit != null) els.readLimit.value = snap.readLimit;
   if (snap.minIdentity != null) els.minIdentity.value = snap.minIdentity;
@@ -316,6 +317,7 @@ function applyFormSnapshot(snap) {
   if (snap.sampleEnd != null) els.sampleEnd.value = snap.sampleEnd;
   if (snap.expectedSampleCount != null) els.expectedSampleCount.value = snap.expectedSampleCount;
   if (snap.signalMode != null) els.signalMode.value = snap.signalMode;
+  syncSignalModeOptions(els.assayType.value);
   if (snap.expectedEdit != null) els.expectedEdit.value = snap.expectedEdit;
   if (snap.dropN != null) els.dropN.checked = !!snap.dropN;
   if (snap.autoPair != null) els.autoPair.checked = !!snap.autoPair;
@@ -335,6 +337,19 @@ function scheduleAutosave() {
 // ---------------------------------------------------------------------------
 // Assay UI, Interactive Amplicon Ruler, & Multi-site Configs
 // ---------------------------------------------------------------------------
+
+function syncSignalModeOptions(assayType = els.assayType?.value) {
+  if (!els.signalMode) return;
+  const isPrime = assayType === 'prime';
+  Array.from(els.signalMode.options || []).forEach((opt) => {
+    if (opt.value === 'intended' || opt.value === 'unwanted') {
+      opt.disabled = !isPrime;
+    }
+  });
+  if (!isPrime && (els.signalMode.value === 'intended' || els.signalMode.value === 'unwanted')) {
+    els.signalMode.value = 'all';
+  }
+}
 
 function renderAssayFields() {
   const type = els.assayType.value;
@@ -554,8 +569,9 @@ function getSiteConfigs(primaryReference) {
     if (els.siteManifest.value.trim() === expectedManifestText.trim()) {
       const richExtras = [];
       state.importedExtraSites.forEach((extra) => {
-        const derived = deriveAssayFromValues(extra.reference, { ...(extra.assayValues || {}), preferManualTargets: !!extra.targetsText }, extra.targetsText);
+        const derived = deriveAssayFromValues(extra.reference, { ...(extra.assayValues || {}), preferManualTargets: extra.hasManualTargets ?? !!extra.targetsText }, extra.targetsText);
         const siteId = uniqueSiteId(extra.siteName, richExtras);
+        const fallbackSig = ['unwanted', 'intended'].includes(primarySettings.signalMode) ? 'all' : primarySettings.signalMode;
         richExtras.push({
           siteId,
           siteName: extra.siteName,
@@ -570,8 +586,8 @@ function getSiteConfigs(primaryReference) {
             targets: derived.targets,
             targetSource: derived.source,
             targetWarning: derived.warning,
-            signalMode: extra.signalMode || (extra.assayType === 'prime' ? 'intended' : primarySettings.signalMode),
-            expectedEdit: extra.expectedEdit ? parseExpectedEdit(extra.expectedEdit) : primarySettings.expectedEdit,
+            signalMode: extra.signalMode || (extra.assayType === 'prime' ? 'intended' : fallbackSig),
+            expectedEdit: extra.expectedEdit ? parseExpectedEdit(extra.expectedEdit) : (extra.assayType === 'prime' || extra.hasExpectedEditColumn ? null : primarySettings.expectedEdit),
             assayDetails: derived.details,
             spacerRegion: derived.spacerRegion,
             primeModel: derived.primeModel || null
@@ -739,14 +755,19 @@ async function collectFilesFromDataTransfer(dataTransfer) {
     }
   });
 
-  if (items.some((item) => typeof item.webkitGetAsEntry === 'function')) {
-    for (const item of items) {
-      const entry = item.webkitGetAsEntry();
-      if (entry) await readEntry(entry);
+  // Synchronously capture all entries and fallback files BEFORE the first await
+  // (WHATWG clears DataTransfer after the synchronous drop event turn).
+  const fallbackFiles = Array.from(dataTransfer?.files || []);
+  const entries = items
+    .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
+    .filter(Boolean);
+  if (entries.length) {
+    for (const entry of entries) {
+      await readEntry(entry);
     }
-    return files;
+    return files.length ? files : fallbackFiles;
   }
-  return Array.from(dataTransfer?.files || []);
+  return fallbackFiles;
 }
 
 function renderFiles() {
@@ -802,10 +823,11 @@ function renderPreflight() {
   if (!state.files.length) warnings.push('No FASTQ files have been added.');
   if (sampleRange.warning) warnings.push(sampleRange.warning);
   if (state.files.length && sampleRange.active && !sampleRange.warning && !groups.length) warnings.push('No sample groups match the sample number filter.');
-  if (state.files.length && expectedCount && groups.length && groups.length !== expectedCount) warnings.push(`Expected ${expectedCount} sample groups, but ${groups.length} are selected.`);
+  if (state.files.length && siteConfigs.length === 1 && expectedCount && groups.length && groups.length !== expectedCount) warnings.push(`Expected ${expectedCount} sample groups, but ${groups.length} are selected.`);
   if (groups.some((group) => group.kinds && group.kinds.has('joined') && group.kinds.has('raw'))) warnings.push('Joined FASTQ and raw FASTQ files are mixed in at least one sample group; joined takes precedence.');
   if (!targetPositions.length && !hasSpacerAnnotation) warnings.push('No target positions are currently defined.');
   if (!targetPositions.length && hasSpacerAnnotation) warnings.push('No exact target positions are defined; spacer region will be annotated.');
+  if (settings.assayType !== 'prime' && ['intended', 'unwanted'].includes(settings.signalMode)) warnings.push('Heatmap signal is set to a Prime-only mode on a non-Prime assay; switch Heatmap signal to All mutations or Substitutions.');
   if (settings.targetWarning) warnings.push(settings.targetWarning);
   if (hasFiniteReadLimit(settings.readLimit)) warnings.push(`Read limit is active (${formatInt(settings.readLimit)}/sample) — frequencies reflect subset only.`);
   if (state.files.some((file) => /\.gz$/i.test(file.name)) && !('DecompressionStream' in window)) warnings.push('This browser cannot decompress FASTQ.GZ files.');
@@ -829,7 +851,7 @@ function renderPreflight() {
 
   els.preflightBody.innerHTML = `
     <div class="preflight-grid">
-      <div class="preflight-row"><span>Reference / Sites</span><strong>${formatInt(reference.length)} bp · ${formatInt(siteConfigs.length)} site(s)</strong></div>
+      <div class="preflight-row"><span>Reference / Sites</span><strong>${formatInt(reference.length)} bp · ${formatInt(siteConfigs.length)} site(s)${siteConfigs.length > 1 ? ` · routing: ${escapeHtml(els.routingMode?.value || 'auto')}` : ''}</strong></div>
       <div class="preflight-row"><span>Samples (${groups.length})</span><strong>${escapeHtml(sampleText)}</strong></div>
       <div class="preflight-row"><span>Assay inference</span><strong>${escapeHtml(settings.targetSource)}</strong></div>
       <div class="preflight-row"><span>Targets</span><strong>${escapeHtml(formatTargetSet(settings.targets) || 'none')}</strong></div>
@@ -846,7 +868,7 @@ function renderPreflight() {
       const primaryRun = state.results?.sites?.find((s) => s.siteId === 'primary') || state.results?.sites?.[0];
       const alignedEdRef = primaryRun ? (primaryRun.settings._alignedEditedRef ?? '') : null;
       const curEdRef = settings.primeModel?.editedRef || '';
-      const needsRerun = alignedEdRef != null && curEdRef !== alignedEdRef && Math.abs(curEdRef.length - reference.length) >= 6;
+      const needsRerun = alignedEdRef != null && curEdRef !== alignedEdRef && (Math.abs(curEdRef.length - reference.length) >= 6 || (settings.primeModel?.intendedEdits?.length || 0) >= 4);
       primePreviewEl.textContent = `${d.previewText}${dualTag}${needsRerun ? ' (Re-run analysis to re-align with updated edited sequence)' : ''}`;
     } else {
       primePreviewEl.textContent = 'Paste intended edited amplicon or enter edits (e.g. 52insATG, del61-63).';
@@ -861,15 +883,16 @@ async function importSettingCsvFile(file) {
   try {
     const parsed = parseSettingCsv(await file.text());
     els.runName.value = file.name.replace(/\.csv$/i, '').replace(/[_-]+setting$/i, '') || 'Amplicon analysis run';
-    if (parsed.format === 'modern' && parsed.site) els.siteName.value = parsed.site;
+    if (parsed.site) els.siteName.value = parsed.site;
     els.referenceSeq.value = parsed.reference;
     els.assayType.value = parsed.assayType || 'custom';
     if (parsed.signalMode) els.signalMode.value = parsed.signalMode;
     else if (parsed.assayType === 'prime') els.signalMode.value = 'intended';
+    syncSignalModeOptions(els.assayType.value);
     renderAssayFields();
     applyImportedAssayValues(parsed.assayType, parsed.assayValues || {});
     els.targets.value = parsed.targets;
-    els.targets.dataset.manualOverride = parsed.sites?.[0]?.targetSource?.includes('manual') ? '1' : '';
+    els.targets.dataset.manualOverride = (parsed.sites?.[0]?.hasManualTargets || parsed.sites?.[0]?.targetSource?.includes('manual')) ? '1' : '';
     state.importedExtraSites = (parsed.sites || []).slice(1);
     els.siteManifest.value = parsed.siteManifest || '';
     els.expectedEdit.value = (parsed.expectedEdit && parseExpectedEdit(parsed.expectedEdit)) ? parsed.expectedEdit : '';
@@ -893,10 +916,18 @@ async function importSettingCsvFile(file) {
       else if (parsed.firstSample != null && expectedCount) els.sampleEnd.value = String(parsed.firstSample + expectedCount - 1);
       else els.sampleEnd.value = '';
     }
+    if (state.results && normalizeSeq(parsed.reference) !== state.results.sites?.[0]?.reference) {
+      state.results = null;
+      state.inspectedCell = null;
+      state.selectedSample = '';
+      state.selectedSiteId = '';
+    }
     addLog(`Imported ${parsed.format || 'setting'} CSV: ${parsed.sites?.length || 1} site(s), primary ${parsed.reference.length} bp, targets ${parsed.targets || 'none'}.`, 'ok');
     if (parsed.preferredInput) addLog(`Setting CSV preferred input hint: ${parsed.preferredInput} FASTQ.`, 'info');
     (parsed.warnings || []).forEach((warning) => addLog(warning, 'warn'));
     renderPreflight();
+    renderSummary();
+    renderGuardrails();
     renderFigure();
     renderTab();
     setStep('setup', []);
@@ -1050,7 +1081,14 @@ function runWorkerPipeline(fileGroups, allFileNames, siteConfigs, routingMode) {
 async function runFallbackPipeline(fileGroups, allFileNames, siteConfigs, routingMode) {
   const yieldFn = () => new Promise((resolve) => setTimeout(resolve, 0));
   const primarySettings = siteConfigs[0].settings;
-  const siteEntries = siteConfigs.map((sc) => ({ siteId: sc.siteId, siteName: sc.siteName, refIndex: buildRefIndex(sc.reference) }));
+  const siteEntries = siteConfigs.map((sc) => ({
+    siteId: sc.siteId,
+    siteName: sc.siteName,
+    refIndex: buildRefIndex(sc.reference),
+    editedRefIndex: sc.settings?.primeModel?.editedRef && sc.settings.primeModel.editedRef !== sc.reference
+      ? buildRefIndex(sc.settings.primeModel.editedRef)
+      : null
+  }));
   const refIndexBySite = new Map(siteEntries.map((e) => [e.siteId, e.refIndex]));
   const samplesBySite = new Map(siteConfigs.map((sc) => [sc.siteId, []]));
 
@@ -1085,14 +1123,16 @@ async function runFallbackPipeline(fileGroups, allFileNames, siteConfigs, routin
         }
       }
 
+      const siteSpan = (95 / Math.max(1, fileGroups.length)) / Math.max(1, assigned.length);
       for (let sIdx = 0; sIdx < assigned.length; sIdx += 1) {
+        if (state.cancelRequested) throw new Error('Analysis was canceled.');
         const sc = assigned[sIdx];
         const sampleRes = await analyzeSample(
           group,
           parsedGroup,
           sc.reference,
           sc.settings,
-          (fraction) => setProgress(2 + basePct + fraction * (95 / fileGroups.length), `${sc.siteName} / ${group.sample}: ${Math.round(fraction * 100)}%`),
+          (fraction) => setProgress(2 + basePct + (sIdx + fraction) * siteSpan, `${sc.siteName} / ${group.sample}: ${Math.round(fraction * 100)}%`),
           { refIndex: refIndexBySite.get(sc.siteId), yieldFn, isCancelled: () => state.cancelRequested }
         );
         samplesBySite.get(sc.siteId).push(sampleRes);
@@ -1100,7 +1140,7 @@ async function runFallbackPipeline(fileGroups, allFileNames, siteConfigs, routin
       }
       await yieldFn();
     }
-    return siteConfigs.map((sc) => buildSiteResult(samplesBySite.get(sc.siteId), sc));
+    return siteConfigs.map((sc) => buildSiteResult(samplesBySite.get(sc.siteId), sc, { includeAlleleRows: false }));
   } finally {
     releaseDpBuffers();
   }
@@ -1233,6 +1273,11 @@ async function runAnalysis() {
 function applyLiveTargetUpdate() {
   if (state.results) {
     const primary = state.results.sites.find((s) => s.siteId === 'primary') || state.results.sites[0];
+    if (primary && normalizeSeq(els.referenceSeq.value) !== primary.reference) {
+      renderPreflight();
+      scheduleAutosave();
+      return;
+    }
     if (primary) {
       const next = getSettings(primary.reference);
       primary.settings.assayType = next.assayType;
@@ -1312,7 +1357,9 @@ function syncControlSelect() {
 function syncControlsToActiveSite() {
   const site = currentSite();
   if (site) {
+    syncSignalModeOptions(site.settings.assayType);
     els.signalMode.value = site.settings.signalMode || 'all';
+    syncSignalModeOptions(site.settings.assayType);
     els.expectedEdit.value = site.settings.expectedEdit?.label || '';
   }
   syncControlSelect();
@@ -1375,7 +1422,19 @@ function renderGuardrails() {
   }
   const highDropSamples = site.samples.filter((s) => s.qc.passedReads > 0 && (s.qc.lowIdentityReads + (s.qc.lowCoverageReads || 0)) / s.qc.passedReads > 0.10);
   if (highDropSamples.length) {
-    alerts.push(`>10% of QC-passed reads failed identity/coverage in ${highDropSamples.length} sample(s) — verify reference amplicon sequence or adapter trimming.`);
+    const multiNote = (state.results?.sites?.length || 1) > 1
+      ? ' (normal for multiplexed pools containing co-amplified reads from other loci; verify reference if single-locus)'
+      : ' — verify reference amplicon sequence or adapter trimming';
+    alerts.push(`>10% of QC-passed reads failed identity/coverage in ${highDropSamples.length} sample(s)${multiNote}.`);
+  }
+  const zeroEvalPe = site.samples.filter((s) => s.qc.primeSummary && s.qc.alignedReads > 0 && (s.qc.primeSummary.evaluableReads ?? s.qc.alignedReads) === 0);
+  if (zeroEvalPe.length) {
+    alerts.push(`0 evaluable Prime reads in ${zeroEvalPe.length} sample(s) (aligned reads do not span all intended edit loci).`);
+  } else {
+    const highUncovPe = site.samples.filter((s) => s.qc.primeSummary && (s.qc.primeSummary.uncoveredPct || 0) > 10);
+    if (highUncovPe.length) {
+      alerts.push(`>10% uncovered Prime reads in ${highUncovPe.length} sample(s) — reads end inside intended edit site(s).`);
+    }
   }
   const poorJoinSamples = site.samples.filter((s) => s.qc.pairedReads > 0 && (s.qc.joinedPairs / s.qc.pairedReads) < 0.70);
   if (poorJoinSamples.length) {
@@ -1405,15 +1464,23 @@ function renderFigure() {
   }) : '';
 
   if (!svg) {
+    const emptyTitle = state.results && site && !site.samples.length
+      ? `No samples were routed to "${escapeHtml(site.siteName)}"`
+      : 'Load FASTQ files to generate the figure';
+    const emptyDesc = state.results && site && !site.samples.length
+      ? 'Select another site in the dropdown above or change the multi-site routing mode and re-run.'
+      : 'Confirm the reference sequence, add FASTQ files, then click Run analysis.';
     els.figureWrap.innerHTML = `
       <div class="empty">
-        <strong>Load FASTQ files to generate the figure</strong>
-        <p>Confirm the reference sequence, add FASTQ files, then click Run analysis.</p>
+        <strong>${emptyTitle}</strong>
+        <p>${emptyDesc}</p>
       </div>
     `;
-    els.figureSubtitle.textContent = 'Add FASTQ files or load example data to generate a figure.';
-    els.exportBadge.textContent = 'waiting';
-    els.exportBadge.className = 'badge';
+    els.figureSubtitle.textContent = state.results ? `${site?.siteName || 'Selected site'} — 0 routed samples.` : 'Add FASTQ files or load example data to generate a figure.';
+    if (!state.results) {
+      els.exportBadge.textContent = 'waiting';
+      els.exportBadge.className = 'badge';
+    }
     els.cellInspector.classList.remove('show');
     updateFigureToolbar(false);
     return;
@@ -1421,6 +1488,8 @@ function renderFigure() {
 
   els.figureWrap.innerHTML = `<div class="figure-stage"><div class="figure-canvas" id="figureCanvas">${svg}</div></div>`;
   applyFigureView();
+  els.exportBadge.textContent = 'ready';
+  els.exportBadge.className = 'badge good';
   els.figureSubtitle.textContent = `${site.siteName} - ${getSignalLabel(site.settings.signalMode)} - ${site.samples.length} samples - ${site.reference.length} bp reference - ${site.settings.targetSource}${activeCtrl ? ` - Bg subtracted: ${labelFor(activeCtrl)}` : ''}`;
   updateFigureToolbar(true);
   renderCellInspector();
@@ -1452,12 +1521,14 @@ function renderCellInspector() {
       return ` · Δ vs ${escapeHtml(labelFor(activeCtrl))}: <strong>${delta >= 0 ? '+' : ''}${formatPct(delta, 2)}%</strong>`;
     })()
     : '';
+  const delPct = row.denominator ? (row.deletionReads / row.denominator) * 100 : 0;
+  const insPct = row.denominator ? (row.insertionReads / row.denominator) * 100 : 0;
   els.cellInspector.classList.add('show');
   els.cellInspector.innerHTML = `
     <div>
       <strong>${escapeHtml(labelFor(sample.sample))}</strong> · Pos <strong>${row.position}</strong> (${escapeHtml(row.refBase)}) ·
-      Signal: <strong>${formatPct(row.percent, 2)}%</strong> (${formatInt(row.displayReads)}/${formatInt(row.denominator)}, 95% CI: [${formatPct(ci.pctLow, 2)}–${formatPct(ci.pctHigh, 2)}%])${deltaHtml} ·
-      Base calls: A:${formatInt(obsBase('A'))} C:${formatInt(obsBase('C'))} G:${formatInt(obsBase('G'))} T:${formatInt(obsBase('T'))}${row.N ? ` N:${formatInt(row.N)}` : ''} · Del:${formatInt(row.deletionReads)} Ins:${formatInt(row.insertionReads)}
+      Signal (${escapeHtml(getSignalLabel(site.settings.signalMode))}): <strong>${formatPct(row.percent, 2)}%</strong> (${formatInt(row.displayReads)}/${formatInt(row.denominator)}, 95% CI: [${formatPct(ci.pctLow, 2)}–${formatPct(ci.pctHigh, 2)}%])${deltaHtml} ·
+      Base calls: A:${formatInt(obsBase('A'))} C:${formatInt(obsBase('C'))} G:${formatInt(obsBase('G'))} T:${formatInt(obsBase('T'))}${row.N ? ` N:${formatInt(row.N)}` : ''} · Del: <strong>${formatPct(delPct, 2)}%</strong> (${formatInt(row.deletionReads)}) · Ins: <strong>${formatPct(insPct, 2)}%</strong> (${formatInt(row.insertionReads)})
     </div>
     <div class="btns">
       <button class="btn sm" id="inspectAlleleBtn" type="button">Inspect alleles</button>
@@ -1644,7 +1715,8 @@ function renderOverviewTab() {
   }).join('');
 
   const indelSamples = site.samples.filter((s) => s.qc.indelSummary);
-  const indelScopeKey = state.indelScope === 'full' ? 'full' : 'scoped';
+  const overviewHasScoped = indelSamples.some((s) => s.qc.indelSummary?.hasScopedWindow);
+  const indelScopeKey = (state.indelScope === 'full' || !overviewHasScoped) ? 'full' : 'scoped';
   const indelScopeLabel = indelScopeKey === 'full'
     ? 'Full amplicon'
     : (indelSamples[0]?.qc?.indelSummary?.scopeLabel || 'Scoped window');
@@ -1758,7 +1830,7 @@ function renderOverviewTab() {
       <h3>Insertion &amp; Deletion Read-Level Breakdown <span class="badge info">${escapeHtml(indelScopeLabel)}</span></h3>
       <div class="btns">
         <select id="overviewIndelScope" class="toolbar-select" aria-label="Indel breakdown scope">
-          <option value="scoped" ${indelScopeKey === 'scoped' ? 'selected' : ''}>Target / PE window</option>
+          <option value="scoped" ${indelScopeKey === 'scoped' ? 'selected' : ''} ${overviewHasScoped ? '' : 'disabled'}>${overviewHasScoped ? 'Target / PE window' : 'Target / PE window (none)'}</option>
           <option value="full" ${indelScopeKey === 'full' ? 'selected' : ''}>Full amplicon</option>
         </select>
         <button class="btn sm" id="copyIndelBreakdownBtn" type="button">Copy for Excel / Prism</button>
@@ -1968,6 +2040,7 @@ function renderMutationTab() {
     return true;
   });
 
+  const isPrimeSite = Boolean(site.settings.primeModel);
   const rows = filtered.slice(0, 1200).map((row) => `
     <tr>
       <td>${escapeHtml(labelFor(row.sample))}</td>
@@ -1976,9 +2049,7 @@ function renderMutationTab() {
       <td>${formatInt(row.substitutionReads)}</td>
       <td>${formatInt(row.deletionReads)}</td>
       <td>${formatInt(row.insertionReads)}</td>
-      <td>${formatInt(row.intendedEditReads || 0)}</td>
-      <td>${formatInt(row.unwantedEditReads || 0)}</td>
-      <td>${row.ignoredRegion ? 'yes' : ''}</td>
+      ${isPrimeSite ? `<td>${formatInt(row.intendedEditReads || 0)}</td><td>${formatInt(row.unwantedEditReads || 0)}</td><td>${row.ignoredRegion ? 'yes' : ''}</td>` : ''}
       <td>${formatInt(row.displayReads)}</td>
       <td>${formatInt(row.denominator)}</td>
       <td>${formatPct(row.percent, 3)}%</td>
@@ -1996,7 +2067,7 @@ function renderMutationTab() {
     </div>
     <div class="table-scroll">
       <table>
-        <thead><tr><th>sample</th><th>pos</th><th>ref</th><th>sub</th><th>del</th><th>ins</th><th>intended</th><th>unwanted</th><th>ignored</th><th>signal</th><th>denom</th><th>%</th><th>expected %</th></tr></thead>
+        <thead><tr><th>sample</th><th>pos</th><th>ref</th><th>sub</th><th>del</th><th>ins</th>${isPrimeSite ? '<th>intended</th><th>unwanted</th><th>ignored</th>' : ''}<th>signal</th><th>denom</th><th>%</th><th>expected %</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
@@ -2078,10 +2149,11 @@ function renderChartsTab() {
     state.selectedSample = samples[0] ? samples[0].sample : '';
   }
   const current = samples.find((s) => s.sample === state.selectedSample);
-  const scopeKey = state.indelScope === 'full' ? 'full' : 'scoped';
+  const chartsHasScoped = Boolean(current?.qc?.indelSummary?.hasScopedWindow);
+  const scopeKey = (state.indelScope === 'full' || !chartsHasScoped) ? 'full' : 'scoped';
   const options = samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${s.sample === state.selectedSample ? 'selected' : ''}>${escapeHtml(labelFor(s.sample))}</option>`).join('');
   const peSummarySvg = buildPrimeOutcomeSummarySvg(site, { labelFor });
-  const delInsSvg = current ? buildDelInsProfileSvg(site, current, { labelFor }) : '';
+  const delInsSvg = current ? buildDelInsProfileSvg(site, current, { labelFor, fullRange: scopeKey === 'full' }) : '';
   const baseCompSvg = current ? buildBaseCompositionSvg(site, current, { labelFor }) : '';
   const indelSvg = current ? buildIndelDistributionSvg(site, current, { labelFor, scope: scopeKey }) : '';
 
@@ -2105,7 +2177,7 @@ function renderChartsTab() {
       <div class="btns">
         <select id="chartsSampleSelect" class="toolbar-select">${options}</select>
         <select id="chartsIndelScope" class="toolbar-select" aria-label="Indel chart scope">
-          <option value="scoped" ${scopeKey === 'scoped' ? 'selected' : ''}>Indels: Target / PE window</option>
+          <option value="scoped" ${scopeKey === 'scoped' ? 'selected' : ''} ${chartsHasScoped ? '' : 'disabled'}>${chartsHasScoped ? 'Indels: Target / PE window' : 'Indels: Target / PE window (none)'}</option>
           <option value="full" ${scopeKey === 'full' ? 'selected' : ''}>Indels: Full amplicon</option>
         </select>
       </div>
@@ -2277,6 +2349,11 @@ function exportSvgStringAsPng(svg, filename, fallbackWidth = 1200, fallbackHeigh
     canvas.width = target.width;
     canvas.height = target.height;
     const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      URL.revokeObjectURL(url);
+      addLog('PNG export failed (canvas unavailable). Export SVG instead.', 'warn');
+      return;
+    }
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
@@ -2337,6 +2414,11 @@ function exportVisiblePng() {
     canvas.width = target.width;
     canvas.height = target.height;
     const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      URL.revokeObjectURL(url);
+      addLog('Visible PNG export failed (canvas unavailable). Export SVG instead.', 'warn');
+      return;
+    }
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(image, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
@@ -2347,7 +2429,10 @@ function exportVisiblePng() {
     }, 'image/png');
     setStep('export', ['setup', 'files', 'process', 'results']);
   };
-  image.onerror = () => { URL.revokeObjectURL(url); };
+  image.onerror = () => {
+    URL.revokeObjectURL(url);
+    addLog('Visible PNG conversion failed. Export SVG if needed.', 'bad');
+  };
   image.src = url;
 }
 
@@ -2405,9 +2490,9 @@ function buildAllResultsZipEntries(run) {
     { name: 'summary.mutations.csv', data: buildLegacyMutationSummaryCsv(run) },
     { name: 'summary.nonX_per_pos.mutations.csv', data: buildLegacyPerPositionMutationCsv(run) },
     { name: 'qc_read_counts.csv', data: buildQcCsv(run, labelFor) },
-    { name: 'amplicon_run_summary.json', data: buildSummaryJson(run, active, labelFor, { outputs: summaryOutputs }) },
-    { name: 'amplicon_run_report.md', data: buildReport(run, active, labelFor) },
-    { name: 'amplicon_run_report.html', data: buildHtmlReport(run, active, { ...figOpts, controlSample: currentControlSample(active) || undefined }) },
+    { name: 'amplicon_run_summary.json', data: buildSummaryJson(run, active, labelFor, { outputs: summaryOutputs, indelScope: state.indelScope }) },
+    { name: 'amplicon_run_report.md', data: buildReport(run, active, labelFor, { indelScope: state.indelScope }) },
+    { name: 'amplicon_run_report.html', data: buildHtmlReport(run, active, { ...figOpts, controlSample: currentControlSample(active) || undefined, indelScope: state.indelScope }) },
     ...svgEntries
   ];
   return entries;
@@ -2466,11 +2551,11 @@ function exportByKind(kind) {
   } else if (kind === 'qc') {
     download('qc_read_counts.csv', buildQcCsv(run, labelFor), 'text/csv;charset=utf-8');
   } else if (kind === 'summary-json') {
-    download('amplicon_run_summary.json', buildSummaryJson(run, active, labelFor), 'application/json;charset=utf-8');
+    download('amplicon_run_summary.json', buildSummaryJson(run, active, labelFor, { indelScope: state.indelScope }), 'application/json;charset=utf-8');
   } else if (kind === 'report') {
-    download('amplicon_run_report.md', buildReport(run, active, labelFor), 'text/markdown;charset=utf-8');
+    download('amplicon_run_report.md', buildReport(run, active, labelFor, { indelScope: state.indelScope }), 'text/markdown;charset=utf-8');
   } else if (kind === 'html-report') {
-    download('amplicon_run_report.html', buildHtmlReport(run, active, figOpts), 'text/html;charset=utf-8');
+    download('amplicon_run_report.html', buildHtmlReport(run, active, { ...figOpts, indelScope: state.indelScope }), 'text/html;charset=utf-8');
   }
   setStep('export', ['setup', 'files', 'process', 'results']);
 }
@@ -2535,6 +2620,7 @@ function loadDemo() {
   els.signalMode.value = 'all';
   els.expectedEdit.value = '';
   els.assayType.value = 'custom';
+  syncSignalModeOptions('custom');
   renderAssayFields();
   renderFiles();
   renderSummary();
@@ -2583,6 +2669,7 @@ async function loadPublicBenchmark() {
     els.signalMode.value = 'substitution';
     els.expectedEdit.value = PUBLIC_BENCHMARK.expectedEdit;
     els.assayType.value = 'cas';
+    syncSignalModeOptions('cas');
     renderAssayFields();
     $('casSpacer').value = PUBLIC_BENCHMARK.spacer;
     $('casPam').value = PUBLIC_BENCHMARK.pam;
@@ -2617,6 +2704,12 @@ function clearRun() {
   state.selectedSample = '';
   state.selectedSiteId = '';
   state.inspectedCell = null;
+  state.sortByMax = false;
+  state.indelScope = 'scoped';
+  state.lastRulerClickPos = null;
+  state.mutationFilterSample = '';
+  state.mutationTargetOnly = false;
+  state.figureView = { scale: 1, fit: false, dragging: false, dragX: 0, dragY: 0, scrollLeft: 0, scrollTop: 0 };
   state.log = [];
   els.runName.value = 'Amplicon analysis run';
   els.siteName.value = 'Primary site';
@@ -2624,6 +2717,10 @@ function clearRun() {
   els.targets.value = '16,19';
   els.targets.dataset.manualOverride = '';
   els.siteManifest.value = '';
+  if (els.presetSelect) els.presetSelect.value = '';
+  if (els.routingMode) els.routingMode.value = 'auto';
+  if (els.cropSelect) els.cropSelect.value = 'full';
+  if (els.scaleSelect) els.scaleSelect.value = '50';
   els.minDepth.value = '100';
   els.minQ.value = '20';
   els.minBaseQ.value = '0';
@@ -2640,6 +2737,7 @@ function clearRun() {
   els.assayType.value = 'custom';
   els.dropN.checked = true;
   els.autoPair.checked = true;
+  syncSignalModeOptions('custom');
   renderAssayFields();
   syncControlSelect();
   setRunBadge('ready', '');
@@ -2735,7 +2833,17 @@ function bindEvents() {
     const preset = loadPresetsFromStorage().find((p) => p.name === name);
     if (preset) {
       applyFormSnapshot(preset);
-      renderPreflight();
+      if (state.results && normalizeSeq(els.referenceSeq.value) !== state.results.sites?.[0]?.reference) {
+        state.results = null;
+        state.inspectedCell = null;
+        state.selectedSample = '';
+        state.selectedSiteId = '';
+      }
+      renderFiles();
+      renderSummary();
+      renderGuardrails();
+      renderFigure();
+      renderTab();
       scheduleAutosave();
       addLog(`Loaded preset "${name}".`, 'ok');
     }
@@ -2849,14 +2957,17 @@ function bindEvents() {
   els.assayType.onchange = () => {
     els.targets.dataset.manualOverride = '';
     if (['cas', 'tale', 'prime'].includes(els.assayType.value)) els.targets.value = '';
-    if (els.assayType.value === 'prime') els.signalMode.value = 'intended';
+    syncSignalModeOptions(els.assayType.value);
+    if (els.assayType.value === 'prime' && !['intended', 'unwanted'].includes(els.signalMode.value)) {
+      els.signalMode.value = 'intended';
+    }
     renderAssayFields();
     onLiveTargetUpdate();
   };
   const onAssayFieldChange = (e) => {
-    if (e.target && ['casSpacer', 'casPam', 'casWindow'].includes(e.target.id)) {
+    if (e.target && ['casSpacer', 'casPam', 'casWindow', 'taleLeft', 'taleRight', 'taleSpacer', 'talePadding', 'primeEditedSeq', 'primeEdits'].includes(e.target.id)) {
       els.targets.dataset.manualOverride = '';
-      if (els.assayType.value === 'cas') els.targets.value = '';
+      if (['cas', 'tale', 'prime'].includes(els.assayType.value)) els.targets.value = '';
     }
     onLiveTargetUpdate();
   };
@@ -2990,6 +3101,7 @@ function init() {
   } catch {
     // ignore storage read error
   }
+  syncSignalModeOptions(els.assayType.value);
   bindEvents();
   renderFiles();
   renderSummary();

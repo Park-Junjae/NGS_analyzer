@@ -81,8 +81,10 @@ self.onmessage = async (event) => {
     const refIndexBySite = new Map();
     const siteEntries = siteConfigs.map((sc) => {
       const refIndex = buildRefIndex(sc.reference);
+      const edRef = sc.settings?.primeModel?.editedRef;
+      const editedRefIndex = (edRef && edRef !== sc.reference) ? buildRefIndex(edRef) : null;
       refIndexBySite.set(sc.siteId, refIndex);
-      return { siteId: sc.siteId, siteName: sc.siteName, refIndex };
+      return { siteId: sc.siteId, siteName: sc.siteName, refIndex, editedRefIndex };
     });
 
     const samplesBySite = new Map(siteConfigs.map((sc) => [sc.siteId, []]));

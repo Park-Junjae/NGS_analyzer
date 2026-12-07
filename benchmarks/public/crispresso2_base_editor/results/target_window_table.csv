@@ -1,11 +1,11 @@
 site,sample,label,position,ref_base,ref_reads,substitution_reads,deletion_reads,insertion_reads,indel_reads,intended_edit_reads,unwanted_edit_reads,ignored_region,signal_mode,signal_reads,denominator,percent,expected_edit_reads,expected_edit_percent,A,C,G,T,N
-Primary site,emx1_base_editor,emx1_base_editor,135,T,24844,90,34,1,35,0,125,false,substitution,90,24968,0.3604613905799423,0,0,0,54,36,0,0
-Primary site,emx1_base_editor,emx1_base_editor,136,C,17993,6915,60,2,62,0,6977,false,substitution,6915,24968,27.695450176225567,6705,26.854373598205704,71,0,139,6705,0
-Primary site,emx1_base_editor,emx1_base_editor,137,C,19196,5717,55,7,62,0,5779,false,substitution,5717,24968,22.897308554950335,5644,22.604934315924382,26,0,47,5644,0
-Primary site,emx1_base_editor,emx1_base_editor,138,G,24874,25,69,2,71,0,96,false,substitution,25,24968,0.10012816404998397,0,0,12,6,0,7,0
-Primary site,emx1_base_editor,emx1_base_editor,139,A,24871,22,75,0,75,0,97,false,substitution,22,24968,0.0881127843639859,0,0,0,3,17,2,0
-Primary site,emx1_base_editor,emx1_base_editor,140,G,24883,12,73,0,73,0,85,false,substitution,12,24968,0.04806151874399231,0,0,4,4,0,4,0
-Primary site,emx1_base_editor,emx1_base_editor,141,C,24867,33,68,5,73,0,106,false,substitution,33,24968,0.13216917654597884,16,0.06408202499198974,14,0,3,16,0
-Primary site,emx1_base_editor,emx1_base_editor,142,A,24879,18,71,0,71,0,89,false,substitution,18,24968,0.07209227811598846,0,0,0,4,14,0,0
-Primary site,emx1_base_editor,emx1_base_editor,143,G,24903,9,56,4,60,0,69,false,substitution,9,24968,0.03604613905799423,0,0,7,1,0,1,0
-Primary site,emx1_base_editor,emx1_base_editor,144,A,24898,17,53,0,53,0,70,false,substitution,17,24968,0.0680871515539891,0,0,0,6,7,4,0
+Primary site,emx1_base_editor,emx1_base_editor,135,T,24844,90,34,1,35,0,0,false,substitution,90,24968,0.3604613905799423,0,0,0,54,36,0,0
+Primary site,emx1_base_editor,emx1_base_editor,136,C,17993,6915,60,2,62,0,0,false,substitution,6915,24968,27.695450176225567,6705,26.854373598205704,71,0,139,6705,0
+Primary site,emx1_base_editor,emx1_base_editor,137,C,19196,5717,55,7,62,0,0,false,substitution,5717,24968,22.897308554950335,5644,22.604934315924382,26,0,47,5644,0
+Primary site,emx1_base_editor,emx1_base_editor,138,G,24874,25,69,2,71,0,0,false,substitution,25,24968,0.10012816404998397,0,0,12,6,0,7,0
+Primary site,emx1_base_editor,emx1_base_editor,139,A,24871,22,75,0,75,0,0,false,substitution,22,24968,0.0881127843639859,0,0,0,3,17,2,0
+Primary site,emx1_base_editor,emx1_base_editor,140,G,24883,12,73,0,73,0,0,false,substitution,12,24968,0.04806151874399231,0,0,4,4,0,4,0
+Primary site,emx1_base_editor,emx1_base_editor,141,C,24867,33,68,5,73,0,0,false,substitution,33,24968,0.13216917654597884,16,0.06408202499198974,14,0,3,16,0
+Primary site,emx1_base_editor,emx1_base_editor,142,A,24879,18,71,0,71,0,0,false,substitution,18,24968,0.07209227811598846,0,0,0,4,14,0,0
+Primary site,emx1_base_editor,emx1_base_editor,143,G,24903,9,56,4,60,0,0,false,substitution,9,24968,0.03604613905799423,0,0,7,1,0,1,0
+Primary site,emx1_base_editor,emx1_base_editor,144,A,24898,17,53,0,53,0,0,false,substitution,17,24968,0.0680871515539891,0,0,0,6,7,4,0

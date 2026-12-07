@@ -12,9 +12,11 @@ import {
   buildAlleleCsv,
   buildConversionCsv,
   buildHtmlReport,
+  buildIndelEventsCsv,
   buildLegacyMutationSummaryCsv,
   buildLegacyPerPositionMutationCsv,
   buildMutationCsv,
+  buildPrimeOutcomeSummarySvg,
   buildQcCsv,
   buildRefIndex,
   buildReport,
@@ -250,7 +252,7 @@ function buildCliSiteSpecs(config, setting) {
     settings.spacerRegion = assay.spacerRegion;
     settings.primeModel = assay.primeModel || null;
     if (settings.assayType === 'prime' && !config.settings?.signalMode && !raw.signalMode) {
-      settings.signalMode = 'unwanted';
+      settings.signalMode = 'intended';
     }
     specs.push({
       siteId: idx === 0 ? 'primary' : uniqueCliSiteId(raw.siteName, specs),
@@ -287,8 +289,19 @@ async function main() {
   }
 
   const hasPerSiteRanges = siteSpecs.length > 1 && siteSpecs.some((s) => s.sampleStart != null || s.sampleEnd != null);
-  const routingMode = siteSpecs.length > 1 ? (hasPerSiteRanges ? 'range' : 'auto') : 'all';
-  const siteEntries = siteSpecs.map((sc) => ({ siteId: sc.siteId, siteName: sc.siteName, refIndex: buildRefIndex(sc.reference) }));
+  const requestedRouting = config.routingMode || config.dataset?.routingMode || '';
+  const routingMode = siteSpecs.length > 1
+    ? (['auto', 'range', 'all'].includes(requestedRouting) ? requestedRouting : (hasPerSiteRanges ? 'range' : 'auto'))
+    : 'all';
+  const siteEntries = siteSpecs.map((sc) => {
+    const edRef = sc.settings?.primeModel?.editedRef;
+    return {
+      siteId: sc.siteId,
+      siteName: sc.siteName,
+      refIndex: buildRefIndex(sc.reference),
+      editedRefIndex: (edRef && edRef !== sc.reference) ? buildRefIndex(edRef) : null
+    };
+  });
   const refIndexBySite = new Map(siteEntries.map((e) => [e.siteId, e.refIndex]));
   const samplesBySite = new Map(siteSpecs.map((sc) => [sc.siteId, []]));
   const allFileNames = groups.flatMap((g) => g.files.map((fp) => path.basename(fp)));
@@ -304,7 +317,7 @@ async function main() {
             if (sc.sampleStart == null && sc.sampleEnd == null) return true;
             return sampleInRange(group.sample, parseSampleRangeValues(sc.sampleStart ?? '', sc.sampleEnd ?? ''));
           });
-        } else {
+        } else if (routingMode === 'auto') {
           const matchedIds = new Set(routeSampleToSites(parsedGroup, siteEntries));
           assigned = siteSpecs.filter((sc) => matchedIds.has(sc.siteId));
         }
@@ -361,10 +374,12 @@ async function main() {
     summary
   };
 
+  const indelScope = config.outputs?.indelScope === 'full' ? 'full' : 'scoped';
   fs.writeFileSync(path.join(resultDir, 'summary.json'), JSON.stringify(toSerializableRun(run), null, 2) + '\n');
   fs.writeFileSync(path.join(resultDir, 'sample_summary.csv'), buildSampleSummaryCsv(run) + '\n');
   fs.writeFileSync(path.join(resultDir, 'processed_mutation_table.csv'), buildMutationCsv(run) + '\n');
   fs.writeFileSync(path.join(resultDir, 'allele_spectrum_table.csv'), buildAlleleCsv(run) + '\n');
+  fs.writeFileSync(path.join(resultDir, 'indel_events_table.csv'), buildIndelEventsCsv(run, (s) => s, indelScope) + '\n');
   fs.writeFileSync(path.join(resultDir, 'qc_read_counts.csv'), buildQcCsv(run) + '\n');
   fs.writeFileSync(path.join(resultDir, 'substitution_matrix.csv'), buildConversionCsv(run) + '\n');
   fs.writeFileSync(path.join(resultDir, 'target_window_table.csv'), buildTargetCsv(run) + '\n');
@@ -372,33 +387,52 @@ async function main() {
   fs.writeFileSync(path.join(resultDir, 'summary.nonX_per_pos.mutations.csv'), buildLegacyPerPositionMutationCsv(run) + '\n');
 
   const usedSvgNames = new Set();
+  const allocName = (base) => {
+    let name = base;
+    if (usedSvgNames.has(name.toLowerCase())) {
+      let c = 2;
+      const stem = name.slice(0, -4);
+      while (usedSvgNames.has(`${stem}_${c}.svg`.toLowerCase())) c += 1;
+      name = `${stem}_${c}.svg`;
+    }
+    usedSvgNames.add(name.toLowerCase());
+    return name;
+  };
   const multiSvgNames = [];
+  const primeSvgNames = [];
   siteResults.forEach((site) => {
     const svg = buildSvgFigure(site, { title: siteResults.length > 1 ? site.siteName : run.runName });
     if (svg && siteResults.length > 1) {
-      let name = `amplicon_mutation_heatmap_${safeFileName(site.siteName)}.svg`;
-      if (usedSvgNames.has(name)) {
-        let c = 2;
-        const stem = name.slice(0, -4);
-        while (usedSvgNames.has(`${stem}_${c}.svg`)) c += 1;
-        name = `${stem}_${c}.svg`;
-      }
-      usedSvgNames.add(name);
+      const name = allocName(`amplicon_mutation_heatmap_${safeFileName(site.siteName)}.svg`);
       multiSvgNames.push(name);
       fs.writeFileSync(path.join(resultDir, name), svg + '\n');
     }
+    const peSvg = buildPrimeOutcomeSummarySvg(site);
+    if (peSvg) {
+      const peName = allocName(siteResults.length > 1 ? `prime_editing_summary_${safeFileName(site.siteName)}.svg` : 'prime_editing_summary.svg');
+      primeSvgNames.push(peName);
+      fs.writeFileSync(path.join(resultDir, peName), peSvg + '\n');
+    }
   });
-  fs.writeFileSync(path.join(resultDir, 'amplicon_mutation_heatmap.svg'), buildSvgFigure(displayedSite, { title: run.runName }) + '\n');
+  const mainSvg = buildSvgFigure(displayedSite, { title: run.runName });
+  if (mainSvg) {
+    fs.writeFileSync(path.join(resultDir, 'amplicon_mutation_heatmap.svg'), mainSvg + '\n');
+  }
 
-  const reportMd = buildReport(run, displayedSite) + '\n';
+  const reportMd = buildReport(run, displayedSite, (s) => s, { indelScope }) + '\n';
   fs.writeFileSync(path.join(resultDir, 'run_report.md'), reportMd);
   fs.writeFileSync(path.join(resultDir, 'amplicon_run_report.md'), reportMd);
-  fs.writeFileSync(path.join(resultDir, 'amplicon_run_report.html'), buildHtmlReport(run, displayedSite, { title: run.runName }) + '\n');
+  fs.writeFileSync(path.join(resultDir, 'amplicon_run_report.html'), buildHtmlReport(run, displayedSite, { title: run.runName, indelScope }) + '\n');
+  const summaryOutputs = {
+    figureSvg: mainSvg ? 'amplicon_mutation_heatmap.svg' : (multiSvgNames[0] || null),
+    figureSvgs: multiSvgNames.length ? multiSvgNames : (mainSvg ? ['amplicon_mutation_heatmap.svg'] : []),
+    indelEventsTable: 'indel_events_table.csv',
+    figurePng: null
+  };
+  if (primeSvgNames.length) summaryOutputs.primeSummarySvgs = primeSvgNames;
   fs.writeFileSync(
     path.join(resultDir, 'amplicon_run_summary.json'),
-    buildSummaryJson(run, displayedSite, (s) => s, {
-      outputs: { figureSvgs: multiSvgNames.length ? multiSvgNames : ['amplicon_mutation_heatmap.svg'], figurePng: null }
-    })
+    buildSummaryJson(run, displayedSite, (s) => s, { indelScope, outputs: summaryOutputs })
   );
 
   printSummary(run, resultDir);

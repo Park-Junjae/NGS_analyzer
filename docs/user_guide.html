@@ -141,7 +141,7 @@
       <h2>Multi-Site Analysis &amp; Sample Routing</h2>
       <p>Import a multi-row Setting CSV or fill <strong>Additional sites</strong>. Choose how samples map across sites:</p>
       <ul>
-        <li><strong>Auto-match (7-mer)</strong>: Routes each sample automatically to its best-matching amplicon reference.</li>
+        <li><strong>Auto-match multiplexed loci (7-mer)</strong>: Scans both WT and intended PE-edited references across up to 400 unique alleles per sample and routes each multiplexed FASTQ to every matching locus present in the tube (even minor 1–3% co-pooled amplicons).</li>
         <li><strong>Per-site sample range</strong>: Uses each site's configured <code>sample_start</code>–<code>sample_end</code> range.</li>
         <li><strong>All samples × all sites</strong>: Evaluates every sample against every configured reference.</li>
       </ul>

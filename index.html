@@ -532,6 +532,8 @@
       background: #fff;
       padding: 10px;
       overflow-x: auto;
+      overflow-y: auto;
+      max-height: 680px;
       margin-bottom: 12px;
     }
     .svg-preview-box svg { max-width: 100%; height: auto; display: block; }
@@ -713,7 +715,7 @@
           <div class="field" id="routingField" style="display:none">
             <label for="routingMode">Multi-site sample routing</label>
             <select id="routingMode">
-              <option value="auto">Auto-match each sample to best site (7-mer)</option>
+              <option value="auto">Auto-match multiplexed loci per sample (7-mer)</option>
               <option value="range">Use each site's sample number range</option>
               <option value="all">Align every sample against every site</option>
             </select>

@@ -15,7 +15,7 @@ node tools/amplicon-analyzer-benchmark.mjs benchmarks/public/crispresso2_base_ed
 
 Outputs are written to `benchmarks/public/crispresso2_base_editor/results/`.
 
-Current reproduced result (Amplicon Analyzer v2.2.0) with an 80% minimum gap-compressed alignment identity threshold and 70% minimum non-N reference coverage threshold:
+Current reproduced result (Amplicon Analyzer v2.2.1) with an 80% minimum gap-compressed alignment identity threshold and 70% minimum non-N reference coverage threshold:
 
 | Metric | Value |
 | --- | ---: |

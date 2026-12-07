@@ -1,7 +1,7 @@
-// Single-source bioinformatics core for Amplicon Analyzer (v2.2.0)
+// Single-source bioinformatics core for Amplicon Analyzer (v2.2.1)
 // Shared identically across Browser Main Thread, Web Worker, and Node.js CLI/Tests.
 
-export const ENGINE_VERSION = '2.2.0';
+export const ENGINE_VERSION = '2.2.1';
 export const BASES = ['A', 'C', 'G', 'T', 'N'];
 export const READ_LIMIT_ALL = Number.MAX_SAFE_INTEGER;
 
@@ -121,6 +121,23 @@ export function formatTimestamp(date, withSeconds = true) {
 export function clip(value, size) {
   const text = String(value == null ? '' : value);
   return text.length > size ? `${text.slice(0, Math.max(1, size - 3))}...` : text;
+}
+
+export function clipByDisplayWidth(value, maxUnits) {
+  const text = String(value == null ? '' : value);
+  let total = 0;
+  for (const ch of text) total += ch.charCodeAt(0) > 0x7f ? 1.7 : 1;
+  if (total <= maxUnits) return text;
+  const budget = Math.max(2, maxUnits - 2.4);
+  let acc = 0;
+  let out = '';
+  for (const ch of text) {
+    const w = ch.charCodeAt(0) > 0x7f ? 1.7 : 1;
+    if (acc + w > budget) break;
+    out += ch;
+    acc += w;
+  }
+  return `${out}...`;
 }
 
 export function safeFileName(value) {
@@ -458,7 +475,7 @@ export function parseCsvLine(line) {
 
 export function sanitizeSpreadsheetFormula(value) {
   if (typeof value !== 'string') return value;
-  return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return /^\s*[=+\-@]|^[\t\r\n]/.test(value) ? `'${value}` : value;
 }
 
 export function csvEncode(value, formulaSafe = true) {
@@ -466,7 +483,7 @@ export function csvEncode(value, formulaSafe = true) {
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   let text = String(value);
-  if (formulaSafe && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  if (formulaSafe && /^\s*[=+\-@]|^[\t\r\n]/.test(text)) text = `'${text}`;
   if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
 }
@@ -582,85 +599,97 @@ export function parseSettingCsv(text) {
 function parseRowBasedSettingRows(rows) {
   const args = new Map();
   const opts = new Map();
-  let runRow = null;
+  const runRows = [];
   rows.forEach((row) => {
     const kind = String(row[0] || '').trim();
     const key = String(row[1] || '').trim();
     if (kind === 'arg' && key) args.set(key, row[2] || '');
     if (kind === 'opts' && key) opts.set(key, row[2] || '');
-    if (kind === 'run_align_mutations') runRow = row;
+    if (kind === 'run_align_mutations') runRows.push(row);
   });
-  if (!runRow) throw new Error('Setting CSV does not contain a run_align_mutations row.');
-  const optsKey = runRow[1] || '';
-  const referenceKey = runRow[2] || Array.from(args.keys()).find((key) => /^aseq/i.test(key));
-  const siteKey = runRow[3] || Array.from(args.keys()).find((key) => /^site/i.test(key));
-  const reference = normalizeSeq(args.get(referenceKey));
-  const site = normalizeSeq(args.get(siteKey));
-  if (reference.length < 20) throw new Error(`Setting CSV reference ${referenceKey || ''} is missing or too short.`);
-  if (!site) throw new Error(`Setting CSV site sequence ${siteKey || ''} is missing.`);
-  const fwdIndex = reference.indexOf(site);
-  const revIndex = fwdIndex < 0 ? reference.indexOf(reverseComplement(site)) : -1;
-  if (fwdIndex < 0 && revIndex < 0) throw new Error('Setting CSV site sequence was not found in the reference amplicon.');
-  const isReverse = fwdIndex < 0;
-  const optionText = opts.get(optsKey) || '';
-  const lengthMatch = optionText.match(/--user_region_length\s+(\d+)/i);
-  const offsetMatch = optionText.match(/--user_region_beg_offset\s+(\d+)/i);
-  const siteStart = (isReverse ? revIndex : fwdIndex) + 1;
-  let targetStart = siteStart;
-  let targetEnd = siteStart + site.length - 1;
-  let targetSource = `site sequence ${siteKey}`;
-  if (lengthMatch && offsetMatch) {
-    const regionLength = Number(lengthMatch[1]);
-    const beginOffset = Number(offsetMatch[1]);
-    if (!isReverse) {
-      // IBS align_mutations.py anchors user_region_beg_offset relative to pamStart (3' end - 2 bases)
-      const pamStart = siteStart + Math.max(0, site.length - 3);
-      targetStart = Math.max(1, pamStart - beginOffset);
-      targetEnd = Math.min(reference.length, targetStart + regionLength - 1);
-    } else {
-      const pamStart = siteStart + Math.min(2, Math.max(0, site.length - 1));
-      targetEnd = Math.min(reference.length, pamStart + beginOffset);
-      targetStart = Math.max(1, targetEnd - regionLength + 1);
+  if (!runRows.length) throw new Error('Setting CSV does not contain a run_align_mutations row.');
+
+  const parsedSites = runRows.map((runRow, idx) => {
+    const optsKey = runRow[1] || '';
+    const referenceKey = runRow[2] || Array.from(args.keys()).find((key) => /^aseq/i.test(key));
+    const siteKey = runRow[3] || Array.from(args.keys()).find((key) => /^site/i.test(key));
+    const reference = normalizeSeq(args.get(referenceKey));
+    const site = normalizeSeq(args.get(siteKey));
+    if (reference.length < 20) throw new Error(`Setting CSV reference ${referenceKey || ''} is missing or too short.`);
+    if (!site) throw new Error(`Setting CSV site sequence ${siteKey || ''} is missing.`);
+    const fwdIndex = reference.indexOf(site);
+    const revIndex = fwdIndex < 0 ? reference.indexOf(reverseComplement(site)) : -1;
+    if (fwdIndex < 0 && revIndex < 0) throw new Error(`Setting CSV site sequence ${siteKey || idx + 1} was not found in the reference amplicon.`);
+    const isReverse = fwdIndex < 0;
+    const optionText = opts.get(optsKey) || '';
+    const lengthMatch = optionText.match(/--user_region_length\s+(\d+)/i);
+    const offsetMatch = optionText.match(/--user_region_beg_offset\s+(\d+)/i);
+    const siteStart = (isReverse ? revIndex : fwdIndex) + 1;
+    let targetStart = siteStart;
+    let targetEnd = siteStart + site.length - 1;
+    let targetSource = `site sequence ${siteKey}`;
+    if (lengthMatch && offsetMatch) {
+      const regionLength = Number(lengthMatch[1]);
+      const beginOffset = Number(offsetMatch[1]);
+      if (!isReverse) {
+        // IBS align_mutations.py anchors user_region_beg_offset relative to pamStart (3' end - 2 bases)
+        const pamStart = siteStart + Math.max(0, site.length - 3);
+        targetStart = Math.max(1, pamStart - beginOffset);
+        targetEnd = Math.min(reference.length, targetStart + regionLength - 1);
+      } else {
+        const pamStart = siteStart + Math.min(2, Math.max(0, site.length - 1));
+        targetEnd = Math.min(reference.length, pamStart + beginOffset);
+        targetStart = Math.max(1, targetEnd - regionLength + 1);
+      }
+      targetSource = `${optsKey || 'opts'} user region (${regionLength} bp, begin offset ${beginOffset})`;
     }
-    targetSource = `${optsKey || 'opts'} user region (${regionLength} bp, begin offset ${beginOffset})`;
-  }
-  const files = runRow.slice(4).map((value) => value.trim()).filter((value) => isFastqName(value));
-  const numbers = files.map(sampleNumberFromName).filter((value) => value != null).sort((a, b) => a - b);
-  const targetsText = `${targetStart}-${targetEnd}`;
-  const singleSite = {
-    siteName: siteKey || 'Primary site',
-    reference,
-    targetsText,
-    targetSource,
-    warning: '',
-    assayType: 'custom',
-    assayValues: { type: 'custom' },
-    expectedEdit: '',
-    sampleStart: numbers.length ? numbers[0] : null,
-    sampleEnd: numbers.length ? numbers[numbers.length - 1] : null,
-    expectedSampleCount: numbers.length || null,
-    preferredInput: '',
-    signalMode: ''
-  };
+    const files = runRow.slice(4).map((value) => value.trim()).filter((value) => isFastqName(value));
+    const numbers = files.map(sampleNumberFromName).filter((value) => value != null).sort((a, b) => a - b);
+    const targetsText = `${targetStart}-${targetEnd}`;
+    return {
+      siteName: siteKey || `Site ${idx + 1}`,
+      reference,
+      siteSeq: site,
+      siteStart,
+      siteEnd: siteStart + site.length - 1,
+      targetsText,
+      targetSource,
+      warning: '',
+      assayType: 'custom',
+      assayValues: { type: 'custom' },
+      hasManualTargets: true,
+      hasExpectedEditColumn: false,
+      expectedEdit: '',
+      sampleStart: numbers.length ? numbers[0] : null,
+      sampleEnd: numbers.length ? numbers[numbers.length - 1] : null,
+      expectedSampleCount: numbers.length || null,
+      preferredInput: '',
+      signalMode: '',
+      files,
+      listedSampleCount: numbers.length
+    };
+  });
+
+  const first = parsedSites[0];
   return {
     format: 'row-based',
-    reference,
-    site: siteKey || site,
-    siteStart,
-    siteEnd: siteStart + site.length - 1,
-    targets: targetsText,
-    targetSource,
+    reference: first.reference,
+    site: first.siteName || first.siteSeq,
+    siteStart: first.siteStart,
+    siteEnd: first.siteEnd,
+    targets: first.targetsText,
+    targetSource: first.targetSource,
     assayType: 'custom',
     assayValues: {},
     expectedEdit: '',
-    firstSample: singleSite.sampleStart,
-    lastSample: singleSite.sampleEnd,
-    expectedSampleCount: singleSite.expectedSampleCount,
+    firstSample: first.sampleStart,
+    lastSample: first.sampleEnd,
+    expectedSampleCount: first.expectedSampleCount,
     preferredInput: '',
-    listedSampleCount: numbers.length,
-    files,
-    sites: [singleSite],
-    siteManifest: '',
+    listedSampleCount: first.listedSampleCount,
+    files: first.files,
+    sites: parsedSites,
+    siteManifest: parsedSites.slice(1).map((s) => [s.siteName, s.reference, s.targetsText].map((v) => csvEncode(v, false)).join(',')).join('\n'),
     warnings: []
   };
 }
@@ -735,6 +764,8 @@ function parseModernSettingRow(row, header, index) {
   const targetsText = formatTargetSet(derived.targets) || manualTargets;
   const rawSignal = get('signalMode').trim().toLowerCase();
   const signalMode = ['all', 'substitution', 'indel', 'deletion', 'insertion', 'unwanted', 'intended'].includes(rawSignal) ? rawSignal : '';
+  const headerSet = new Set(header);
+  const hasExpectedEditColumn = SETTING_ALIASES.expectedEdit.some((alias) => headerSet.has(alias));
   return {
     siteName: get('siteName').trim() || `Site ${index + 1}`,
     reference,
@@ -743,6 +774,8 @@ function parseModernSettingRow(row, header, index) {
     warning: derived.warning,
     assayType: values.type,
     assayValues: values,
+    hasManualTargets: !!manualTargets,
+    hasExpectedEditColumn,
     expectedEdit: get('expectedEdit').trim().toUpperCase(),
     sampleStart: parseOptionalWholeNumber(get('sampleStart')),
     sampleEnd: parseOptionalWholeNumber(get('sampleEnd')),
@@ -1257,7 +1290,7 @@ function alignPrimeReferencePair(reference, editedSequence, opts = {}) {
   let s = 0;
   while (s < minLen - p && reference[n - 1 - s] === edSeq[m - 1 - s]) s += 1;
 
-  if (p >= 3 && s >= 3) {
+  if ((p >= 3 && s >= 3) || (opts.forceForward && (n - p - s) * (m - p - s) <= 250000)) {
     const refMid = reference.slice(p, n - s);
     const edMid = edSeq.slice(p, m - s);
     let midAln = null;
@@ -1312,11 +1345,33 @@ function alignPrimeReferencePair(reference, editedSequence, opts = {}) {
 }
 
 function collapseAdjacentIndels(rawRef, rawRead) {
+  const len = rawRef.length;
+  let firstPaired = -1;
+  let lastPaired = -1;
+  for (let i = 0; i < len; i += 1) {
+    if (rawRef[i] !== '-' && rawRead[i] !== '-') {
+      if (firstPaired === -1) firstPaired = i;
+      lastPaired = i;
+    }
+  }
   const outRef = [];
   const outRead = [];
-  const len = rawRef.length;
-  let k = 0;
-  while (k < len) {
+  if (firstPaired === -1) {
+    for (let i = 0; i < len; i += 1) {
+      if (rawRef[i] === '-' && rawRead[i] === '-') continue;
+      outRef.push(rawRef[i]);
+      outRead.push(rawRead[i]);
+    }
+    return { alignedRef: outRef.join(''), alignedRead: outRead.join('') };
+  }
+  // Preserve leading terminal overhang / soft-clip verbatim (never collapse into uncovered WT flank)
+  for (let i = 0; i < firstPaired; i += 1) {
+    if (rawRef[i] === '-' && rawRead[i] === '-') continue;
+    outRef.push(rawRef[i]);
+    outRead.push(rawRead[i]);
+  }
+  let k = firstPaired;
+  while (k <= lastPaired) {
     if (rawRef[k] !== '-' && rawRead[k] !== '-') {
       outRef.push(rawRef[k]);
       outRead.push(rawRead[k]);
@@ -1326,7 +1381,7 @@ function collapseAdjacentIndels(rawRef, rawRead) {
     let end = k;
     let hasDel = false;
     let hasIns = false;
-    while (end < len && (rawRef[end] === '-' || rawRead[end] === '-')) {
+    while (end <= lastPaired && (rawRef[end] === '-' || rawRead[end] === '-')) {
       if (rawRef[end] !== '-' && rawRead[end] === '-') hasDel = true;
       else if (rawRef[end] === '-' && rawRead[end] !== '-') hasIns = true;
       end += 1;
@@ -1362,6 +1417,12 @@ function collapseAdjacentIndels(rawRef, rawRead) {
       }
     }
     k = end;
+  }
+  // Preserve trailing terminal overhang / soft-clip verbatim
+  for (let i = lastPaired + 1; i < len; i += 1) {
+    if (rawRef[i] === '-' && rawRead[i] === '-') continue;
+    outRef.push(rawRef[i]);
+    outRead.push(rawRead[i]);
   }
   return { alignedRef: outRef.join(''), alignedRead: outRead.join('') };
 }
@@ -1518,6 +1579,7 @@ export function buildPrimeModel(reference, values) {
           wtToEditedAln = { alignedRef: alignment.alignedRef, alignedRead: alignment.alignedRead };
         } else {
           intendedEditedSequence = alignment.editedForward || editedSequence;
+          warnings.push('Prime editor mode: intended edited amplicon does not span full WT reference ends; dual-reference alignment was disabled.');
         }
         const edits = collectEdits(alignment).items;
         intendedEdits.push(...edits);
@@ -1552,7 +1614,19 @@ export function buildPrimeModel(reference, values) {
       } else {
         intendedEditedSequence = compositeSeq;
       }
-      if (!compositeAln.dpOverflow) intendedEdits.push(...collectEdits(compositeAln).items);
+      const compositeEdits = !compositeAln.dpOverflow ? collectEdits(compositeAln).items : [];
+      if (compositeEdits.length) {
+        intendedEdits.push(...compositeEdits);
+      } else {
+        // Terminal deletions (at pos 1 or refLen) are trimmed as read truncation by collectEdits:
+        // keep explicit manual edits and disable Dual-Ref on unanchored terminal deletions.
+        wtToEditedAln = null;
+        for (const rawEdit of parsedManual.edits) {
+          const res = canonicalizeManualPrimeEdit(reference, rawEdit);
+          if (res.expanded && Array.isArray(res.edit)) intendedEdits.push(...res.edit);
+          else if (res.edit) intendedEdits.push(res.edit);
+        }
+      }
     } else {
       for (const rawEdit of parsedManual.edits) {
         const res = canonicalizeManualPrimeEdit(reference, rawEdit);
@@ -1598,9 +1672,20 @@ export function buildPrimeModel(reference, values) {
     }
     : null;
 
-  const scaffoldSeq = normalizeSeq(values.primeScaffold || '');
+  let scaffoldSeq = normalizeSeq(values.primeScaffold || '');
+  if (scaffoldSeq.length >= 6) {
+    // Strip trailing U6 poly-T terminator if pasted from Benchling/cloning map
+    const trimmedPolyT = scaffoldSeq.replace(/T{4,}$/, '');
+    if (trimmedPolyT.length >= 6) scaffoldSeq = trimmedPolyT;
+    // If full epegRNA/pegRNA pasted past SpCas9 scaffold 3' core, truncate at 3' scaffold junction (before RTT/PBS/tevopreQ1)
+    const coreIdx = scaffoldSeq.indexOf('GCACCGAGTCGGTGC');
+    if (coreIdx >= 0 && coreIdx + 15 < scaffoldSeq.length) {
+      scaffoldSeq = scaffoldSeq.slice(0, coreIdx + 15);
+      warnings.push('Prime editor mode: scaffold input contained downstream sequence past the SpCas9 3-prime scaffold core and was trimmed to the RTT-adjacent junction.');
+    }
+  }
   const editedRef = intendedEditedSequence || '';
-  const netLengthChange = editedRef
+  const netLengthChange = (wtToEditedAln && editedRef)
     ? (editedRef.length - reference.length)
     : deduped.reduce((acc, e) => (
       e.type === 'insertion'
@@ -1673,11 +1758,12 @@ export function deriveAssayFromValues(reference, values, manualTargetText) {
 
   if (assayType === 'prime') {
     const primeModel = buildPrimeModel(reference, assayValues);
-    const targets = manual.size ? manual : new Set(primeModel.intendedPositions);
+    const useManual = assayValues.preferManualTargets !== false && manual.size > 0;
+    const targets = useManual ? manual : new Set(primeModel.intendedPositions);
     const warning = primeModel.warnings.join(' ');
     return {
       targets,
-      source: `Prime editor - ${primeModel.intendedEdits.length ? `${primeModel.intendedEdits.length} intended edit(s)` : 'no intended edits'}${primeModel.windowRange ? ` - ±${primeModel.windowRange.pad} bp window` : ''}${primeModel.ignorePositions.size ? ` - ${primeModel.ignorePositions.size} ignored position(s)` : ''}`,
+      source: `Prime editor - ${primeModel.intendedEdits.length ? `${primeModel.intendedEdits.length} intended edit(s)` : 'no intended edits'}${primeModel.windowRange ? ` - ±${primeModel.windowRange.pad} bp window` : ''}${primeModel.ignorePositions.size ? ` - ${primeModel.ignorePositions.size} ignored position(s)` : ''}${useManual ? ` - manual target override (${manual.size} bp)` : ''}`,
       warning,
       details: {
         intendedEditCount: primeModel.intendedEdits.length,
@@ -1744,10 +1830,11 @@ export function deriveAssayFromValues(reference, values, manualTargetText) {
       if (match) {
         const paddedStart = Math.max(1, match.start - padding);
         const paddedEnd = Math.min(reference.length, match.end + padding);
-        const targets = manual.size ? manual : positionsFromRange(paddedStart, paddedEnd, reference.length);
+        const useManual = assayValues.preferManualTargets !== false && manual.size > 0;
+        const targets = useManual ? manual : positionsFromRange(paddedStart, paddedEnd, reference.length);
         return {
           targets,
-          source: `TALE/TALEN binding sites matched - spacer ${match.spacerLength} bp${padding ? ` - padding ${padding} bp` : ''}`,
+          source: `TALE/TALEN binding sites matched - spacer ${match.spacerLength} bp${padding ? ` - padding ${padding} bp` : ''}${useManual ? ` - manual target override (${manual.size} bp)` : ''}`,
           warning: '',
           details: {
             left,
@@ -1774,10 +1861,11 @@ export function deriveAssayFromValues(reference, values, manualTargetText) {
       if (match) {
         const paddedStart = Math.max(1, match.start - padding);
         const paddedEnd = Math.min(reference.length, match.end + padding);
-        const targets = manual.size ? manual : positionsFromRange(paddedStart, paddedEnd, reference.length);
+        const useManual = assayValues.preferManualTargets !== false && manual.size > 0;
+        const targets = useManual ? manual : positionsFromRange(paddedStart, paddedEnd, reference.length);
         return {
           targets,
-          source: `TALE spacer-only ${match.orientation} match${padding ? ` - padding ${padding} bp` : ''}`,
+          source: `TALE spacer-only ${match.orientation} match${padding ? ` - padding ${padding} bp` : ''}${useManual ? ` - manual target override (${manual.size} bp)` : ''}`,
           warning: 'TALE/TALEN mode: the spacer annotation was inferred from spacer-only matching. Left/right binding sites are recommended when available.',
           details: { spacer, orientation: match.orientation, padding, spacerStart: match.start, spacerEnd: match.end, paddedStart, paddedEnd },
           spacerRegion: { start: match.start, end: match.end, label: 'Spacer' },
@@ -4187,6 +4275,18 @@ function isIntendedEditObservable(ie, coveredStart, coveredEnd, nSet, refLength)
   return true;
 }
 
+function hammingAtMost(a, b, maxDiff) {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      diff += 1;
+      if (diff > maxDiff) return false;
+    }
+  }
+  return true;
+}
+
 function buildScaffoldMatcher(scafSeq, intendedEdits) {
   if (!scafSeq || scafSeq.length < 6) return null;
   // M-MLV RT polymerizes 3'->5' along the pegRNA, so readthrough past the RTT copies the 3' tail of the scaffold.
@@ -4202,11 +4302,13 @@ function buildScaffoldMatcher(scafSeq, intendedEdits) {
   const rcTip4 = reverseComplement(tip4);
   const tip5 = tail.slice(-5);
   const rcTip5 = reverseComplement(tip5);
+  const tip6 = tail.slice(-6);
+  const rcTip6 = reverseComplement(tip6);
   const intendedInsAlts = (intendedEdits || [])
     .filter((e) => e.type === 'insertion' && e.alt && e.alt.length >= 2)
     .map((e) => e.alt)
     .sort((a, b) => b.length - a.length);
-  return { sixMers, tip4, rcTip4, tip5, rcTip5, intendedInsAlts };
+  return { sixMers, tip4, rcTip4, tip5, rcTip5, tip6, rcTip6, intendedInsAlts };
 }
 
 function matchesScaffoldIncorporation(altSeq, matcher) {
@@ -4214,11 +4316,12 @@ function matchesScaffoldIncorporation(altSeq, matcher) {
   let residual = altSeq;
   for (const ieAlt of matcher.intendedInsAlts) {
     if (residual.length > ieAlt.length) {
-      if (residual.startsWith(ieAlt)) {
+      const allowErr = ieAlt.length >= 4 ? 1 : 0;
+      if (hammingAtMost(residual.slice(0, ieAlt.length), ieAlt, allowErr)) {
         residual = residual.slice(ieAlt.length);
         break;
       }
-      if (residual.endsWith(ieAlt)) {
+      if (hammingAtMost(residual.slice(-ieAlt.length), ieAlt, allowErr)) {
         residual = residual.slice(0, residual.length - ieAlt.length);
         break;
       }
@@ -4226,16 +4329,39 @@ function matchesScaffoldIncorporation(altSeq, matcher) {
   }
   if (residual.length < 4) return false;
   if (residual.length <= 5) {
-    return residual.startsWith(matcher.tip4) || residual.endsWith(matcher.tip4) ||
-      residual.startsWith(matcher.rcTip4) || residual.endsWith(matcher.rcTip4) ||
+    return residual.endsWith(matcher.tip4) || residual.startsWith(matcher.rcTip4) ||
+      residual.startsWith(matcher.tip4) || residual.endsWith(matcher.rcTip4) ||
       (residual.length === 5 && (residual === matcher.tip5 || residual === matcher.rcTip5));
   }
-  if (residual.startsWith(matcher.tip5) || residual.endsWith(matcher.tip5) ||
+  // Polarity-anchored 4-bp junction tips (RT readthrough polarity: ...tip4 or rcTip4...) + 5-bp exact + 6-bp 1-mismatch junction tips
+  if (residual.endsWith(matcher.tip4) || residual.startsWith(matcher.rcTip4) ||
+      residual.startsWith(matcher.tip5) || residual.endsWith(matcher.tip5) ||
       residual.startsWith(matcher.rcTip5) || residual.endsWith(matcher.rcTip5)) {
+    return true;
+  }
+  if (hammingAtMost(residual.slice(-6), matcher.tip6, 1) || hammingAtMost(residual.slice(0, 6), matcher.rcTip6, 1)) {
     return true;
   }
   for (let i = 0; i <= residual.length - 6; i += 1) {
     if (matcher.sixMers.has(residual.slice(i, i + 6))) return true;
+  }
+  return false;
+}
+
+function matchesIntendedInsWithN(edit, intendedEdits) {
+  if (!edit || edit.type !== 'insertion' || !edit.alt) return false;
+  for (const ie of intendedEdits || []) {
+    if (ie.type !== 'insertion' || !ie.alt) continue;
+    if (ie.alt.length !== edit.alt.length) continue;
+    if (Math.abs((ie.position || 0) - (edit.position || 0)) > ie.alt.length + 10) continue;
+    let compatible = true;
+    for (let i = 0; i < edit.alt.length; i += 1) {
+      if (edit.alt[i] !== 'N' && edit.alt[i] !== ie.alt[i]) {
+        compatible = false;
+        break;
+      }
+    }
+    if (compatible) return true;
   }
   return false;
 }
@@ -4245,25 +4371,8 @@ function classifyReadPrimeDetails(edits, primeModel, refLength = 0) {
   const nSet = new Set(edits.nPositions || []);
   const coveredStart = edits.coveredStart || 0;
   const coveredEnd = edits.coveredEnd || 0;
-  const intendedInsAnchors = new Set();
   for (const ie of primeModel.intendedEdits) {
-    if (ie.type === 'insertion') intendedInsAnchors.add(ie.position);
     if (!isIntendedEditObservable(ie, coveredStart, coveredEnd, nSet, refLength)) {
-      return { outcome: 'uncovered', hasUnwantedIndel: false };
-    }
-  }
-
-  // When a PE quantification window is active, require coverage of its non-ignored span
-  if (primeModel.windowRange) {
-    const ign = primeModel.ignorePositions;
-    let reqStart = Infinity;
-    let reqEnd = 0;
-    for (let p = primeModel.windowRange.start; p <= primeModel.windowRange.end; p += 1) {
-      if (ign && ign.has(p)) continue;
-      if (p < reqStart) reqStart = p;
-      if (p > reqEnd) reqEnd = p;
-    }
-    if (reqStart <= reqEnd && (coveredStart > reqStart || coveredEnd < reqEnd)) {
       return { outcome: 'uncovered', hasUnwantedIndel: false };
     }
   }
@@ -4274,13 +4383,15 @@ function classifyReadPrimeDetails(edits, primeModel, refLength = 0) {
   let unwantedSubs = 0;
 
   for (const edit of edits.items || []) {
+    const cls = classifyEdit(edit, primeModel);
+    if (cls === 'ignored') continue;
     if (edit.type === 'insertion' && String(edit.alt || '').includes('N')) {
-      if (intendedInsAnchors.has(edit.position)) {
+      if (matchesIntendedInsWithN(edit, primeModel.intendedEdits)) {
         return { outcome: 'uncovered', hasUnwantedIndel: false };
       }
+      unwantedIndels += 1;
       continue;
     }
-    const cls = classifyEdit(edit, primeModel);
     if (cls === 'intended') {
       matchedIntended.add(editKey(edit));
     } else if (cls === 'unwanted') {
@@ -4320,7 +4431,13 @@ export function recomputePrimeMetricsFromAlleles(sample, primeModel) {
     );
   }
 
-  const hasPrime = !!(primeModel && primeModel.intendedEdits && primeModel.intendedEdits.length);
+  // Non-Prime assays (Cas/TALE/Custom) have primeModel === null: never label intended base/indel edits as "unwanted"
+  if (!primeModel) {
+    if (sample.qc) sample.qc.primeSummary = null;
+    return null;
+  }
+
+  const hasPrime = !!(primeModel.intendedEdits && primeModel.intendedEdits.length);
   const scafSeq = hasPrime && primeModel.scaffoldSeq && primeModel.scaffoldSeq.length >= 6 ? primeModel.scaffoldSeq : '';
   const scafMatcher = hasPrime ? buildScaffoldMatcher(scafSeq, primeModel.intendedEdits) : null;
 
@@ -4362,16 +4479,16 @@ export function recomputePrimeMetricsFromAlleles(sample, primeModel) {
         }
       } else if (edit.type === 'insertion') {
         let p = Math.max(1, Math.min(refLen, edit.position));
-        if (p < 1 || p > refLen || nPosSet.has(p) || String(edit.alt || '').includes('N')) continue;
+        if (p < 1 || p > refLen || nPosSet.has(p)) continue;
         if (cls === 'intended') {
-          intendedPos.add(p);
+          if (!String(edit.alt || '').includes('N')) intendedPos.add(p);
         } else {
           // If boundary insertion is anchored at wStart - 1 (spanning into wStart), attribute display to wStart
           if (windowRange && p === windowRange.start - 1 && windowRange.start <= refLen && !nPosSet.has(windowRange.start)) {
             p = windowRange.start;
           }
           unwantedPos.add(p);
-          if (scafMatcher && matchesScaffoldIncorporation(edit.alt, scafMatcher)) {
+          if (scafMatcher && !String(edit.alt || '').includes('N') && matchesScaffoldIncorporation(edit.alt, scafMatcher)) {
             hasScaffoldIncorp = true;
           }
         }
@@ -4572,7 +4689,7 @@ function summarizeIndelScope(alleles, scopeMin, scopeMax, intendedKeys) {
   };
 }
 
-export function computeIndelBreakdownFromAlleles(sample, targets, primeModel = null, windowPad = 5) {
+export function computeIndelBreakdownFromAlleles(sample, targets, primeModel = null, windowPad = 5, spacerRegion = null) {
   if (!sample) return null;
   const intendedKeys = primeModel && primeModel.intendedKeys ? primeModel.intendedKeys : null;
   const refLen = sample.positionRows ? sample.positionRows.length : 0;
@@ -4580,33 +4697,52 @@ export function computeIndelBreakdownFromAlleles(sample, targets, primeModel = n
   let scopeMax = 0;
   let scopeLabel = 'Full amplicon';
 
-  if (primeModel && primeModel.windowRange) {
-    scopeMin = primeModel.windowRange.start;
-    scopeMax = primeModel.windowRange.end;
-    scopeLabel = `PE window (${scopeMin}–${scopeMax} bp, ±${primeModel.windowRange.pad} bp)`;
-  } else if (targets && targets.size) {
-    let minT = Infinity;
-    let maxT = 0;
-    for (const p of targets) {
-      if (p < minT) minT = p;
-      if (p > maxT) maxT = p;
+  if (primeModel) {
+    // Prime Editor mode: honor primeModel.windowRange strictly; when primeWindow === 0 (null windowRange), stay Full amplicon
+    if (primeModel.windowRange) {
+      scopeMin = primeModel.windowRange.start;
+      scopeMax = primeModel.windowRange.end;
+      scopeLabel = `PE window (${scopeMin}–${scopeMax} bp, ±${primeModel.windowRange.pad} bp)`;
     }
-    if (minT <= maxT) {
-      scopeMin = Math.max(1, minT - windowPad);
-      scopeMax = refLen ? Math.min(refLen, maxT + windowPad) : (maxT + windowPad);
-      scopeLabel = `Target window ±${windowPad} bp (${scopeMin}–${scopeMax} bp)`;
+  } else {
+    const validTargets = Array.from(targets || []).filter((p) => p >= 1 && (!refLen || p <= refLen));
+    if (validTargets.length) {
+      let minT = Infinity;
+      let maxT = 0;
+      for (const p of validTargets) {
+        if (p < minT) minT = p;
+        if (p > maxT) maxT = p;
+      }
+      if (minT <= maxT) {
+        scopeMin = Math.max(1, minT - windowPad);
+        scopeMax = refLen ? Math.min(refLen, maxT + windowPad) : (maxT + windowPad);
+        if (scopeMax >= scopeMin) {
+          scopeLabel = `Target window ±${windowPad} bp (${scopeMin}–${scopeMax} bp)`;
+        } else {
+          scopeMin = 0;
+          scopeMax = 0;
+        }
+      }
+    } else if (spacerRegion && spacerRegion.start && spacerRegion.end) {
+      const normSpacer = normalizeRegion(spacerRegion, refLen || spacerRegion.end);
+      if (normSpacer) {
+        scopeMin = Math.max(1, normSpacer.start - windowPad);
+        scopeMax = refLen ? Math.min(refLen, normSpacer.end + windowPad) : (normSpacer.end + windowPad);
+        scopeLabel = `Spacer window ±${windowPad} bp (${scopeMin}–${scopeMax} bp)`;
+      }
     }
   }
 
+  const hasScopedWindow = scopeMin > 0 && scopeMax >= scopeMin;
   const full = summarizeIndelScope(sample.alleles, 0, 0, intendedKeys);
-  const scoped = (scopeMin > 0 && scopeMax > 0)
+  const scoped = hasScopedWindow
     ? summarizeIndelScope(sample.alleles, scopeMin, scopeMax, intendedKeys)
     : full;
   return {
     scopeLabel,
-    hasScopedWindow: scopeMin > 0 && scopeMax > 0,
-    scopeMin,
-    scopeMax,
+    hasScopedWindow,
+    scopeMin: hasScopedWindow ? scopeMin : 0,
+    scopeMax: hasScopedWindow ? scopeMax : 0,
     scoped,
     full
   };
@@ -4614,7 +4750,9 @@ export function computeIndelBreakdownFromAlleles(sample, targets, primeModel = n
 
 export function computeBaseEditPurityFromAlleles(sample, targets, expectedEdit) {
   if (!sample || !expectedEdit || !expectedEdit.from || !expectedEdit.to) return null;
-  const scope = targets && targets.size ? targets : null;
+  const refLen = sample.positionRows ? sample.positionRows.length : 0;
+  const validList = Array.from(targets || []).filter((p) => p >= 1 && (!refLen || p <= refLen));
+  const scope = validList.length ? new Set(validList) : null;
   let scopeIndelMin = 1;
   let scopeIndelMax = Infinity;
   if (scope) {
@@ -4751,8 +4889,8 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
 
   for (let idx = 0; idx < uniqueRows.length; idx += 1) {
     if (isCancelled && isCancelled()) throw new Error('Analysis was canceled.');
-    if (onProgress && idx > 0 && idx % 32 === 0) {
-      onProgress(uniqueRows.length ? idx / uniqueRows.length : 1);
+    if (idx > 0 && idx % 32 === 0) {
+      if (onProgress) onProgress(uniqueRows.length ? idx / uniqueRows.length : 1);
       if (yieldFn) await yieldFn();
     }
     const row = uniqueRows[idx];
@@ -4763,7 +4901,7 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
       if (fwdHit <= 1) {
         cachedRevSeq = reverseComplement(row.sequence);
         const revHit = countKmerHits(cachedRevSeq, refIndexPre, 1);
-        if (revHit <= 1) {
+        if (revHit <= 1 && (!hasDualRef || editedRefIndexPre)) {
           cachedEdHit = editedRefIndexPre
             ? Math.max(countKmerHits(row.sequence, editedRefIndexPre, 1), countKmerHits(cachedRevSeq, editedRefIndexPre, 1))
             : 0;
@@ -4814,12 +4952,13 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
         }
         if (shouldTryEd) {
           const edAln = alignRead(editedRef, row.sequence, editedRefIndex);
-          if (edAln.identity >= minIdentity && (edAln.refCoverage ?? 0) >= minCoverage) {
+          if (edAln.score > alignment.score && edAln.identity >= minIdentity && (edAln.refCoverage ?? 0) >= minCoverage) {
             const composed = composeAlignments(primeModel.wtToEditedAln, edAln, reference.length);
             const rescuedClip = composed.refCoverage > (alignment.refCoverage ?? 0) + 0.01;
             const wtScoreOk = composed.wtScore >= alignment.score;
-            const edMuchBetterId = edAln.identity >= Math.max(minIdentity, alignment.identity + 0.03);
-            if (composed.refCoverage >= minCoverage && (rescuedClip || wtScoreOk || edMuchBetterId)) {
+            const rescuedLowId = alignment.identity < minIdentity && edAln.identity >= minIdentity;
+            const rescuedShatteredIndel = composed.identity >= alignment.identity + 0.03 && edAln.identity >= Math.max(minIdentity, 0.95);
+            if (composed.refCoverage >= minCoverage && (rescuedClip || wtScoreOk || rescuedLowId || rescuedShatteredIndel)) {
               alignment = composed;
             }
           }
@@ -4894,7 +5033,7 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
         }
       } else if (edit.type === 'insertion') {
         const p = Math.max(1, Math.min(reference.length, edit.position));
-        if (!stats[p - 1] || nPosSet.has(p) || String(edit.alt || '').includes('N')) continue;
+        if (!stats[p - 1] || nPosSet.has(p)) continue;
         insPos.add(p);
         editedPos.add(p);
       }
@@ -5042,6 +5181,11 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
   };
 
   recomputePrimeMetricsFromAlleles(sampleResult, primeModel);
+  const peSum = sampleResult.qc.primeSummary;
+  if (peSum && alignedReads > 0) {
+    if (peSum.evaluableReads === 0) sampleResult.warnings.push('no evaluable Prime reads');
+    else if (peSum.uncoveredPct > 10) sampleResult.warnings.push('high uncovered PE reads');
+  }
   rows.forEach((row) => {
     row.displayReads = getSignalReads(row, settings.signalMode);
     row.percent = row.denominator ? Math.min(100, row.displayReads / row.denominator * 100) : 0;
@@ -5050,7 +5194,7 @@ export async function analyzeSample(group, parsedGroup, reference, settings, onP
   });
   sampleResult.maxPercent = Math.max(0, ...rows.map((row) => row.percent));
   sampleResult.qc.baseEditPurity = computeBaseEditPurityFromAlleles(sampleResult, settings.targets, settings.expectedEdit);
-  sampleResult.qc.indelSummary = computeIndelBreakdownFromAlleles(sampleResult, settings.targets, primeModel);
+  sampleResult.qc.indelSummary = computeIndelBreakdownFromAlleles(sampleResult, settings.targets, primeModel, 5, settings.spacerRegion);
 
   return sampleResult;
 }
@@ -5062,12 +5206,12 @@ export function groupMeanQuality(group) {
   return group.meanQualityParts.reduce((sum, part) => sum + (part.mean * part.n), 0) / total;
 }
 
-// Smart auto-routing of multiplexed samples across multi-site references using dense 7-mer similarity
+// Smart auto-routing of multiplexed samples across multi-site references using dense 7-mer similarity (WT + optional PE editedRef)
 export function routeSampleToSites(parsedGroup, siteEntries) {
   if (!siteEntries || siteEntries.length <= 1) return siteEntries.map((s) => s.siteId);
   const topSeqs = Array.from(parsedGroup.unique.values())
     .sort((a, b) => b.count - a.count)
-    .slice(0, 40);
+    .slice(0, 400);
   if (!topSeqs.length) return [];
 
   const statsBySite = siteEntries.map((entry) => ({
@@ -5075,37 +5219,52 @@ export function routeSampleToSites(parsedGroup, siteEntries) {
     matchedReads: 0,
     totalScore: 0
   }));
-  let totalReads = 0;
+  let totalMatchedReads = 0;
+
+  const evalIndex = (seq, revSeq, idxObj) => {
+    if (!idxObj) return { hits: 0, hitFrac: 0, minHits: 4 };
+    const refLen = idxObj.reference ? idxObj.reference.length : seq.length;
+    const possible = Math.max(1, Math.min(seq.length, refLen) - idxObj.k + 1);
+    const hits = Math.max(countKmerHits(seq, idxObj, 1), countKmerHits(revSeq, idxObj, 1));
+    const minHits = Math.min(8, Math.max(4, Math.floor(possible * 0.25)));
+    return { hits, hitFrac: hits / possible, minHits };
+  };
 
   for (const row of topSeqs) {
-    totalReads += row.count;
-    let bestIdx = -1;
+    const revSeq = reverseComplement(row.sequence);
+    const siteFracs = new Array(siteEntries.length).fill(0);
     let bestFrac = 0;
     for (let sIdx = 0; sIdx < siteEntries.length; sIdx += 1) {
       const entry = siteEntries[sIdx];
-      const possible = Math.max(1, row.sequence.length - entry.refIndex.k + 1);
-      const fwd = countKmerHits(row.sequence, entry.refIndex, 1);
-      const rev = countKmerHits(reverseComplement(row.sequence), entry.refIndex, 1);
-      const hits = Math.max(fwd, rev);
-      const minHits = Math.min(8, Math.max(4, Math.floor(possible * 0.25)));
-      const hitFrac = hits / possible;
-      if (hits >= minHits && hitFrac >= 0.25) {
-        statsBySite[sIdx].totalScore += hitFrac * row.count;
-        if (hitFrac > bestFrac) {
-          bestFrac = hitFrac;
-          bestIdx = sIdx;
-        }
+      const wtRes = evalIndex(row.sequence, revSeq, entry.refIndex);
+      const edRes = entry.editedRefIndex ? evalIndex(row.sequence, revSeq, entry.editedRefIndex) : null;
+      const chosen = (edRes && edRes.hitFrac > wtRes.hitFrac) ? edRes : wtRes;
+      if (chosen.hits >= chosen.minHits && chosen.hitFrac >= 0.25) {
+        siteFracs[sIdx] = chosen.hitFrac;
+        statsBySite[sIdx].totalScore += chosen.hitFrac * row.count;
+        if (chosen.hitFrac > bestFrac) bestFrac = chosen.hitFrac;
       }
     }
-    if (bestIdx !== -1) {
-      statsBySite[bestIdx].matchedReads += row.count;
+    if (bestFrac > 0) {
+      totalMatchedReads += row.count;
+      const tieCutoff = Math.max(0.25, bestFrac - 0.02);
+      for (let sIdx = 0; sIdx < siteEntries.length; sIdx += 1) {
+        if (siteFracs[sIdx] >= tieCutoff) {
+          statsBySite[sIdx].matchedReads += row.count;
+        }
+      }
     }
   }
 
   const bestScore = Math.max(0, ...statsBySite.map((s) => s.totalScore));
   if (bestScore <= 0) return [];
+  const minAbsReads = Math.min(10, Math.max(1, totalMatchedReads));
   return statsBySite
-    .filter((s) => (totalReads && s.matchedReads / totalReads >= 0.05) || s.totalScore >= bestScore * 0.90)
+    .filter((s) => (
+      s.matchedReads >= minAbsReads ||
+      (totalMatchedReads > 0 && s.matchedReads >= 3 && s.matchedReads / totalMatchedReads >= 0.01) ||
+      (s.matchedReads >= 3 && s.totalScore >= bestScore * 0.90)
+    ))
     .sort((a, b) => b.totalScore - a.totalScore)
     .map((s) => s.siteId);
 }
@@ -5133,13 +5292,23 @@ export function recomputeSampleSignal(sample, settings) {
   sample.maxPercent = Math.max(0, ...sample.positionRows.map((row) => row.percent));
   if (sample.qc) {
     sample.qc.baseEditPurity = computeBaseEditPurityFromAlleles(sample, settings.targets, expectedEdit);
-    sample.qc.indelSummary = computeIndelBreakdownFromAlleles(sample, settings.targets, primeModel);
+    sample.qc.indelSummary = computeIndelBreakdownFromAlleles(sample, settings.targets, primeModel, 5, settings.spacerRegion);
   }
 
-  // Refresh depth warning based on alignedReads
-  const filteredWarnings = (sample.warnings || []).filter((w) => w !== 'below minimum depth' && w !== 'below minimum reads');
+  // Refresh dynamic depth & Prime observability warnings
+  const filteredWarnings = (sample.warnings || []).filter((w) => (
+    w !== 'below minimum depth' &&
+    w !== 'below minimum reads' &&
+    w !== 'no evaluable Prime reads' &&
+    w !== 'high uncovered PE reads'
+  ));
   if (sample.qc.alignedReads < (settings.minDepth || 0)) {
     filteredWarnings.unshift('below minimum depth');
+  }
+  const peSum = sample.qc?.primeSummary;
+  if (peSum && sample.qc.alignedReads > 0) {
+    if (peSum.evaluableReads === 0) filteredWarnings.push('no evaluable Prime reads');
+    else if (peSum.uncoveredPct > 10) filteredWarnings.push('high uncovered PE reads');
   }
   sample.warnings = filteredWarnings;
 }
@@ -5521,6 +5690,7 @@ export function buildSampleSummaryCsv(run, labelFor = (s) => s) {
     'pe_unwanted_sub_reads', 'pe_unwanted_sub_pct',
     'pe_purity_vs_indel_pct', 'pe_edit_to_indel_ratio',
     'pe_scaffold_incorp_reads', 'pe_scaffold_incorp_pct', 'pe_window_bp',
+    'scoped_indel_window',
     'scoped_pure_del_reads', 'scoped_pure_del_pct',
     'scoped_pure_ins_reads', 'scoped_pure_ins_pct',
     'scoped_del_ins_reads', 'scoped_del_ins_pct', 'scoped_any_indel_pct',
@@ -5648,6 +5818,7 @@ export function buildSampleSummaryCsv(run, labelFor = (s) => s) {
         pe ? (pe.scaffoldIncorpReads || 0) : '',
         pe ? (pe.scaffoldIncorpPct || 0) : '',
         pe ? (pe.windowPad || 0) : '',
+        ind ? ind.scopeLabel : '',
         indScope ? indScope.pureDeletionReads : '',
         indScope ? indScope.pureDeletionPct : '',
         indScope ? indScope.pureInsertionReads : '',
@@ -5817,6 +5988,7 @@ export function buildSummaryJson(run, activeSite, labelFor = (s) => s, options =
     createdAt: run.createdAt instanceof Date ? run.createdAt.toISOString() : run.createdAt,
     displayedSite: displayed.siteName,
     routingMode: run.routingMode || 'all',
+    indelEventsScope: options.indelScope || 'scoped',
     sampleNumberFilter: serializeSampleRange(run.sampleRange),
     totals: {
       sites: sites.length,
@@ -6070,8 +6242,9 @@ export function buildSvgFigure(site, options = {}) {
   const displayLabelFor = (sample) => (
     ctrlSample && sample.sample === ctrlSample.sample ? `${labelFor(sample.sample)} (ctrl)` : labelFor(sample.sample)
   );
+  const labelMaxUnits = compact ? 18 : 26;
   const maxLabelUnits = Math.max(8, ...samples.map((sample) => {
-    const lbl = clip(displayLabelFor(sample), compact ? 18 : 26);
+    const lbl = clipByDisplayWidth(displayLabelFor(sample), labelMaxUnits);
     let units = 0;
     for (const ch of lbl) units += ch.charCodeAt(0) > 0x7f ? 1.7 : 1;
     return units;
@@ -6117,7 +6290,7 @@ export function buildSvgFigure(site, options = {}) {
       const label = displayLabelFor(sample);
       const low = sample.qc.alignedReads < (settings.minDepth || 0);
       const sMax = effSampleMax(sample);
-      svg += `<text x="${ox + left - 8}" y="${y + rowH * 0.72}" text-anchor="end" class="row">${escapeHtml(clip(label, compact ? 18 : 26))}</text>`;
+      svg += `<text x="${ox + left - 8}" y="${y + rowH * 0.72}" text-anchor="end" class="row">${escapeHtml(clipByDisplayWidth(label, labelMaxUnits))}</text>`;
       for (let colIndex = 0; colIndex < cols.length; colIndex += 1) {
         const col = cols[colIndex];
         const row = sample.positionRows[col.position - 1];
@@ -6125,9 +6298,12 @@ export function buildSvgFigure(site, options = {}) {
         const pct = effCellPct(row);
         const ctrlPct = ctrlSample ? (ctrlSample.positionRows[row.position - 1]?.percent || 0) : 0;
         const fill = low ? '#e1e6ec' : heatColor(pct, scaleMax);
+        const indelNote = row.indelReads > 0 && row.denominator
+          ? `, Del ${formatPct(Math.min(100, row.deletionReads / row.denominator * 100), 2)}%, Ins ${formatPct(Math.min(100, row.insertionReads / row.denominator * 100), 2)}%`
+          : '';
         const titleText = ctrlSample
-          ? `${label} pos ${row.position} (${row.refBase}): ${formatPct(pct, 2)}% (raw ${formatPct(row.percent, 2)}% - ctrl ${formatPct(ctrlPct, 2)}%, ${row.displayReads}/${row.denominator})`
-          : `${label} pos ${row.position} (${row.refBase}): ${formatPct(pct, 2)}% (${row.displayReads}/${row.denominator})`;
+          ? `${label} pos ${row.position} (${row.refBase}): ${formatPct(pct, 2)}% (raw ${formatPct(row.percent, 2)}% - ctrl ${formatPct(ctrlPct, 2)}%, ${row.displayReads}/${row.denominator}${indelNote})`
+          : `${label} pos ${row.position} (${row.refBase}): ${formatPct(pct, 2)}% (${row.displayReads}/${row.denominator}${indelNote})`;
         svg += `<rect class="heat-cell" data-sample="${escapeHtml(sample.sample)}" data-pos="${row.position}" x="${x}" y="${y}" width="${cellW}" height="${rowH}" fill="${fill}" stroke="#000" stroke-width=".65" shape-rendering="crispEdges"><title>${escapeHtml(titleText)}</title></rect>`;
       }
       svg += `<text x="${ox + left + cols.length * cellW + 8}" y="${y + rowH * 0.72}" class="axis">${formatPct(sMax, 1)}%</text>`;
@@ -6304,9 +6480,9 @@ export function buildAlleleReportSvg(site, sample, options = {}) {
   svg += '<rect width="100%" height="100%" fill="#fff"/>';
   svg += '<style>.head{font:700 11px Arial,sans-serif;fill:#000}.cell{font:700 10px Arial,sans-serif;fill:#000}.seq{font:700 11px Courier New,monospace;fill:#111}.mut{font:700 11px Courier New,monospace;fill:#d60000}.del{font:700 11px Courier New,monospace;fill:#b42318}.ins{font:700 9px Arial,sans-serif;fill:#6c4ab6}.small{font:700 9px Arial,sans-serif;fill:#000}.title{font:700 italic 13px Arial,sans-serif;fill:#000}.sig{font:600 9px Courier New,monospace;fill:#475569}</style>';
 
-  svg += `<text x="${left}" y="20" class="title">${escapeHtml(site.siteName)} (${range.start}-${range.end} bp)</text>`;
-  svg += `<text x="${left + sampleW + alleleW + 10}" y="20" class="small">Ref.</text>`;
   const refStartX = left + sampleW + alleleW + 10;
+  svg += `<text x="${left}" y="20" class="title">${escapeHtml(clipByDisplayWidth(`${site.siteName} (${range.start}-${range.end} bp)`, Math.floor((width - left - 30) / 7.5)))}</text>`;
+  svg += `<text x="${refStartX - 8}" y="44" text-anchor="end" class="small">Ref.</text>`;
   let refTspans = `<text x="${refStartX}" y="44" class="seq">`;
   for (let pos = range.start; pos <= range.end; pos += 1) {
     const ch = site.reference[pos - 1] || 'N';
@@ -6328,7 +6504,7 @@ export function buildAlleleReportSvg(site, sample, options = {}) {
   svg += `<text x="${refStartX}" y="${top + 17}" class="head">Aligned Window</text>`;
   svg += `<text x="${left + sampleW + alleleW + seqW + readW / 2}" y="${top + 17}" text-anchor="middle" class="head">Read (%)</text>`;
   svg += `<text x="${left + sampleW + alleleW + seqW + readW + 8}" y="${top + 17}" class="head">Edits</text>`;
-  svg += `<text x="${left + sampleW / 2}" y="${rowTop + bodyH / 2}" text-anchor="middle" dominant-baseline="middle" class="cell">${escapeHtml(clip(labelFor(sample.sample), 14))}</text>`;
+  svg += `<text x="${left + sampleW / 2}" y="${rowTop + bodyH / 2}" text-anchor="middle" dominant-baseline="middle" class="cell">${escapeHtml(clipByDisplayWidth(labelFor(sample.sample), 12.5))}</text>`;
   svg += alleleReportAxis(barX, top + 6, barW, maxPct);
 
   alleles.forEach((allele, idx) => {
@@ -6347,6 +6523,16 @@ export function buildAlleleReportSvg(site, sample, options = {}) {
     });
     seqOut += '</text>';
     svg += seqOut;
+
+    // Show left/right continuation markers if a deletion spans outside the displayed window
+    const extendsLeft = (allele.edits || []).some((e) => e.type === 'deletion' && e.position < range.start && (e.endPosition || e.position) >= range.start);
+    const extendsRight = (allele.edits || []).some((e) => e.type === 'deletion' && e.position <= range.end && (e.endPosition || e.position) > range.end);
+    if (extendsLeft) {
+      svg += `<text x="${refStartX - 7}" y="${midY}" class="del" font-size="8">&#9664;<title>Deletion continues upstream of pos ${range.start}</title></text>`;
+    }
+    if (extendsRight) {
+      svg += `<text x="${refStartX + cells.length * charW + 1}" y="${midY}" class="del" font-size="8">&#9654;<title>Deletion continues downstream of pos ${range.end}</title></text>`;
+    }
 
     // Insertion markers placed cleanly between reference coordinates (including boundary before window start)
     cells.forEach((cell, cIdx) => {
@@ -6395,7 +6581,8 @@ export function buildBaseCompositionSvg(site, sample, options = {}) {
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Base composition plot">`;
   svg += '<rect width="100%" height="100%" fill="#ffffff"/>';
   svg += '<style>.t{font:700 14px Arial,sans-serif;fill:#18212b}.ax{font:700 10px Arial,sans-serif;fill:#5d6b78}.bx{font:700 10px Courier New,monospace;fill:#18212b}.lg{font:700 11px Arial,sans-serif;fill:#18212b}</style>';
-  svg += `<text x="${left}" y="26" class="t">${escapeHtml(site.siteName)} — ${escapeHtml(labelFor(sample.sample))} Base Composition (${range.start}–${range.end} bp)</text>`;
+  const baseCompTitle = clipByDisplayWidth(`${site.siteName} — ${labelFor(sample.sample)} Base Composition (${range.start}–${range.end} bp)`, Math.floor((width - left - right) / 7.8));
+  svg += `<text x="${left}" y="26" class="t">${escapeHtml(baseCompTitle)}</text>`;
 
   // Grid lines 0..100%
   [0, 25, 50, 75, 100].forEach((pct) => {
@@ -6477,11 +6664,11 @@ export function buildIndelDistributionSvg(site, sample, options = {}) {
     ...Array.from(bins.entries()).filter(([s]) => s > 0).map(([size, reads]) => ({ label: String(size), size, reads })),
     { label: '≥+21', size: 21, reads: gt20 }
   ];
-  const maxPct = Math.max(5, Math.ceil(Math.max(0, ...ordered.map((b) => b.reads / denom * 100)) * 1.15));
+  const maxPct = Math.min(100, Math.max(5, Math.ceil(Math.max(0, ...ordered.map((b) => b.reads / denom * 100)) * 1.15)));
 
   const left = 58;
   const right = 24;
-  const top = 46;
+  const top = 56;
   const bottom = 52;
   const barW = 12;
   const gap = 3;
@@ -6495,11 +6682,14 @@ export function buildIndelDistributionSvg(site, sample, options = {}) {
     ? `, Frameshift ${formatPct(fsReads / anyIndels * 100, 1)}%`
     : '';
   const scopeTag = useScoped ? ` [${sample.qc.indelSummary.scopeMin}–${sample.qc.indelSummary.scopeMax} bp]` : '';
+  const mainTitle = clipByDisplayWidth(`${site.siteName} — ${labelFor(sample.sample)} Indel Length Distribution${scopeTag}`, Math.floor((width - left - right) / 7.8));
+  const subTitle = `${formatInt(anyIndels)} indel reads (${formatPct(anyIndels / denom * 100, 2)}% of aligned${fsText})`;
 
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Indel size distribution">`;
   svg += '<rect width="100%" height="100%" fill="#ffffff"/>';
-  svg += '<style>.t{font:700 14px Arial,sans-serif;fill:#18212b}.ax{font:700 10px Arial,sans-serif;fill:#5d6b78}.lg{font:700 11px Arial,sans-serif;fill:#18212b}</style>';
-  svg += `<text x="${left}" y="25" class="t">${escapeHtml(site.siteName)} — ${escapeHtml(labelFor(sample.sample))} Indel Length Distribution${escapeHtml(scopeTag)} (${formatInt(anyIndels)} indel reads, ${formatPct(anyIndels / denom * 100, 2)}%${fsText})</text>`;
+  svg += '<style>.t{font:700 14px Arial,sans-serif;fill:#18212b}.sub{font:600 11px Arial,sans-serif;fill:#5d6b78}.ax{font:700 10px Arial,sans-serif;fill:#5d6b78}.lg{font:700 11px Arial,sans-serif;fill:#18212b}</style>';
+  svg += `<text x="${left}" y="22" class="t">${escapeHtml(mainTitle)}</text>`;
+  svg += `<text x="${left}" y="39" class="sub">${escapeHtml(subTitle)}</text>`;
 
   for (let i = 0; i <= 4; i += 1) {
     const val = (maxPct / 4) * i;
@@ -6512,10 +6702,11 @@ export function buildIndelDistributionSvg(site, sample, options = {}) {
     const pct = b.reads / denom * 100;
     const h = (pct / maxPct) * plotH;
     const x = left + idx * (barW + gap);
-    const y = top + plotH - h;
     const color = b.size < 0 ? '#b42318' : (b.size === 0 ? '#64748b' : '#2468b3');
     if (h > 0) {
-      svg += `<rect x="${x}" y="${y.toFixed(2)}" width="${barW}" height="${Math.max(1.5, h).toFixed(2)}" fill="${color}"><title>Indel ${b.label} bp: ${formatInt(b.reads)} (${formatPct(pct, 2)}%)</title></rect>`;
+      const barH = Math.max(1.5, h);
+      const y = top + plotH - barH;
+      svg += `<rect x="${x}" y="${y.toFixed(2)}" width="${barW}" height="${barH.toFixed(2)}" fill="${color}"><title>Indel ${b.label} bp: ${formatInt(b.reads)} (${formatPct(pct, 2)}%)</title></rect>`;
     }
     if (b.size === -21 || b.size === 21 || b.size === 0 || (b.size % 5 === 0 && Math.abs(b.size) <= 15)) {
       svg += `<text x="${x + barW / 2}" y="${top + plotH + 14}" text-anchor="middle" class="ax">${escapeHtml(b.label)}</text>`;
@@ -6542,7 +6733,7 @@ export function buildDelInsProfileSvg(site, sample, options = {}) {
 
   const delPcts = rows.map((r) => (r.denominator ? Math.min(100, (r.deletionReads || 0) / r.denominator * 100) : 0));
   const insPcts = rows.map((r) => (r.denominator ? Math.min(100, (r.insertionReads || 0) / r.denominator * 100) : 0));
-  const maxVal = Math.max(5, Math.ceil(Math.max(...delPcts, ...insPcts) * 1.15));
+  const maxVal = Math.min(100, Math.max(5, Math.ceil(Math.max(0, ...delPcts, ...insPcts) * 1.15)));
 
   const left = 64;
   const right = 24;
@@ -6562,7 +6753,8 @@ export function buildDelInsProfileSvg(site, sample, options = {}) {
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Deletion vs Insertion position profile">`;
   svg += '<rect width="100%" height="100%" fill="#ffffff"/>';
   svg += '<style>.t{font:700 14px Arial,sans-serif;fill:#18212b}.ax{font:700 10px Arial,sans-serif;fill:#5d6b78}.bx{font:700 9px Courier New,monospace;fill:#18212b}.lg{font:700 11px Arial,sans-serif;fill:#18212b}</style>';
-  svg += `<text x="${left}" y="25" class="t">${escapeHtml(site.siteName)} — ${escapeHtml(labelFor(sample.sample))} Deletion vs Insertion Profile (${range.start}–${range.end} bp)</text>`;
+  const diTitle = clipByDisplayWidth(`${site.siteName} — ${labelFor(sample.sample)} Deletion vs Insertion Profile (${range.start}–${range.end} bp)`, Math.floor((width - left - right) / 7.8));
+  svg += `<text x="${left}" y="25" class="t">${escapeHtml(diTitle)}</text>`;
 
   // Grid lines for Deletion (upward) & Insertion (downward)
   [0, 0.5, 1].forEach((frac) => {
@@ -6588,13 +6780,14 @@ export function buildDelInsProfileSvg(site, sample, options = {}) {
     }
     if (ip > 0) {
       const h = Math.max(1.5, (ip / maxVal) * halfH);
-      svg += `<rect x="${x}" y="${zeroInsY.toFixed(2)}" width="${barW}" height="${h.toFixed(2)}" fill="#2468b3"><title>Pos ${row.position} (${row.refBase}) Insertion: ${formatInt(row.insertionReads)}/${formatInt(row.denominator)} (${formatPct(ip, 2)}%)</title></rect>`;
+      svg += `<rect x="${x}" y="${zeroInsY.toFixed(2)}" width="${barW}" height="${h.toFixed(2)}" fill="#2468b3"><title>after Pos ${row.position} (${row.refBase}) Insertion: ${formatInt(row.insertionReads)}/${formatInt(row.denominator)} (${formatPct(ip, 2)}%)</title></rect>`;
     }
     if (barW >= 8) {
       svg += `<text x="${x + barW / 2}" y="${zeroDelY + 15}" text-anchor="middle" class="bx" fill="${targets.has(row.position) ? '#b42318' : '#334155'}">${escapeHtml(row.refBase)}</text>`;
     }
     const tickStep = rows.length > 80 ? 10 : 5;
-    if (idx === 0 || idx === rows.length - 1 || (row.position % tickStep === 0 && idx >= 2 && idx <= rows.length - 3)) {
+    const edgeMinCols = Math.ceil(28 / Math.max(1, barW + gap));
+    if (idx === 0 || idx === rows.length - 1 || (row.position % tickStep === 0 && idx >= edgeMinCols && idx <= rows.length - 1 - edgeMinCols)) {
       svg += `<text x="${x + barW / 2}" y="${zeroInsY + halfH + 15}" text-anchor="middle" class="ax">${row.position}</text>`;
     }
   });
@@ -6616,19 +6809,21 @@ export function buildPrimeOutcomeSummarySvg(site, options = {}) {
     ? peSamples.slice().sort((a, b) => (b.qc.primeSummary.pureIntendedPct || 0) - (a.qc.primeSummary.pureIntendedPct || 0))
     : peSamples;
 
+  const peLabelUnits = 24;
   const maxLabelUnits = Math.max(8, ...ordered.map((s) => {
-    const lbl = clip(labelFor(s.sample), 24);
+    const lbl = clipByDisplayWidth(labelFor(s.sample), peLabelUnits);
     let u = 0;
     for (const ch of lbl) u += ch.charCodeAt(0) > 0x7f ? 1.7 : 1;
     return u;
   }));
-  const left = Math.min(230, Math.max(120, Math.ceil(maxLabelUnits * 7.2 + 22)));
+  const compact = ordered.length > 32;
+  const left = Math.min(230, Math.max(120, Math.ceil(maxLabelUnits * 7.2 + 24)));
   const barW = 360;
-  const rightStatsW = 245;
+  const rightStatsW = 250;
   const right = 20;
   const top = 56;
-  const rowH = 26;
-  const bottom = 46;
+  const rowH = compact ? 19 : 26;
+  const bottom = compact ? 62 : 46;
   const width = left + barW + rightStatsW + right;
   const height = top + ordered.length * rowH + bottom;
   const firstPe = ordered[0].qc.primeSummary;
@@ -6646,8 +6841,8 @@ export function buildPrimeOutcomeSummarySvg(site, options = {}) {
 
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Prime Editing efficiency summary">`;
   svg += '<rect width="100%" height="100%" fill="#ffffff"/>';
-  svg += '<style>.t{font:700 14px Arial,sans-serif;fill:#18212b}.sub{font:600 11px Arial,sans-serif;fill:#5d6b78}.lbl{font:700 11px Arial,sans-serif;fill:#18212b}.ax{font:700 10px Arial,sans-serif;fill:#5d6b78}.stat{font:700 10.5px Consolas,monospace;fill:#18212b}.inbar{font:700 10px Arial,sans-serif;fill:#ffffff}.lg{font:700 10.5px Arial,sans-serif;fill:#18212b}</style>';
-  svg += `<text x="${left}" y="22" class="t">${escapeHtml(site.siteName)} — Prime Editing Efficiency (${escapeHtml(winTag)})</text>`;
+  svg += `<style>.t{font:700 14px Arial,sans-serif;fill:#18212b}.sub{font:600 11px Arial,sans-serif;fill:#5d6b78}.lbl{font:700 ${compact ? 10 : 11}px Arial,sans-serif;fill:#18212b}.ax{font:700 10px Arial,sans-serif;fill:#5d6b78}.stat{font:700 ${compact ? 9.5 : 10.5}px Consolas,monospace;fill:#18212b;white-space:pre}.inbar{font:700 ${compact ? 9 : 10}px Arial,sans-serif;fill:#ffffff}.lg{font:700 10.5px Arial,sans-serif;fill:#18212b}</style>`;
+  svg += `<text x="${left}" y="22" class="t">${escapeHtml(clipByDisplayWidth(`${site.siteName} — Prime Editing Efficiency (${winTag})`, Math.floor((width - left - right) / 7.8)))}</text>`;
   svg += `<text x="${left + barW + 22}" y="44" class="ax">Pure PE% | Any Unw Indel% | Edit:Indel</text>`;
 
   // Vertical grid lines 0..100%
@@ -6655,15 +6850,19 @@ export function buildPrimeOutcomeSummarySvg(site, options = {}) {
     const gx = left + (p / 100) * barW;
     svg += `<line x1="${gx.toFixed(1)}" y1="${top}" x2="${gx.toFixed(1)}" y2="${top + ordered.length * rowH}" stroke="#e2e8f0" stroke-width="1"/>`;
     svg += `<text x="${gx.toFixed(1)}" y="${top - 6}" text-anchor="middle" class="ax">${p}%</text>`;
+    if (compact) {
+      svg += `<text x="${gx.toFixed(1)}" y="${top + ordered.length * rowH + 14}" text-anchor="middle" class="ax">${p}%</text>`;
+    }
   });
 
   ordered.forEach((sample, idx) => {
     const pe = sample.qc.primeSummary;
     const y = top + idx * rowH;
-    const barY = y + 4;
-    const barH = rowH - 8;
-    const lbl = clip(labelFor(sample.sample), 24);
-    svg += `<text x="${left - 10}" y="${y + rowH * 0.65}" text-anchor="end" class="lbl">${escapeHtml(lbl)}</text>`;
+    const barPad = compact ? 3 : 4;
+    const barY = y + barPad;
+    const barH = rowH - barPad * 2;
+    const lbl = clipByDisplayWidth(labelFor(sample.sample), peLabelUnits);
+    svg += `<text x="${left - 10}" y="${y + rowH * 0.67}" text-anchor="end" class="lbl">${escapeHtml(lbl)}</text>`;
     svg += `<rect x="${left}" y="${barY}" width="${barW}" height="${barH}" fill="#f1f5f9" rx="2"/>`;
 
     const segs = [
@@ -6680,16 +6879,22 @@ export function buildPrimeOutcomeSummarySvg(site, options = {}) {
       if (w <= 0) continue;
       svg += `<rect x="${cx.toFixed(2)}" y="${barY}" width="${w.toFixed(2)}" height="${barH}" fill="${colors[seg.key]}"><title>${escapeHtml(lbl)} — ${escapeHtml(seg.label)}</title></rect>`;
       if (seg.key === 'pure' && w >= 42) {
-        svg += `<text x="${(cx + w / 2).toFixed(1)}" y="${barY + barH - 5}" text-anchor="middle" class="inbar">${formatPct(seg.pct, 1)}%</text>`;
+        svg += `<text x="${(cx + w / 2).toFixed(1)}" y="${barY + barH - (compact ? 3 : 5)}" text-anchor="middle" class="inbar">${formatPct(seg.pct, 1)}%</text>`;
       }
       cx += w;
     }
 
+    const noEval = (pe.alignedReads || 0) > 0 && (pe.evaluableReads || 0) === 0;
+    if (noEval) {
+      svg += `<text x="${left + barW / 2}" y="${barY + barH - (compact ? 3 : 5)}" text-anchor="middle" class="ax">0 evaluable (${formatInt(pe.uncoveredReads)} uncovered)</text>`;
+    }
     const anyIndelPctVal = pe.anyUnwantedIndelPct ?? pe.unwantedIndelPct ?? 0;
-    const ratioTxt = pe.editToIndelRatio != null
-      ? `${pe.editToIndelRatio >= 100 ? '>99' : pe.editToIndelRatio.toFixed(1)}x`
-      : (pe.pureIntendedReads > 0 ? '∞' : '--');
-    svg += `<text x="${left + barW + 22}" y="${y + rowH * 0.65}" class="stat">${formatPct(pe.pureIntendedPct, 1).padStart(5)}% | ${formatPct(anyIndelPctVal, 1).padStart(5)}% | ${escapeHtml(ratioTxt)}</text>`;
+    const ratioTxt = noEval
+      ? 'N/A'
+      : (pe.editToIndelRatio != null
+        ? `${pe.editToIndelRatio >= 100 ? '>99' : pe.editToIndelRatio.toFixed(1)}x`
+        : (pe.pureIntendedReads > 0 ? '∞' : '--'));
+    svg += `<text x="${left + barW + 22}" y="${y + rowH * 0.67}" class="stat" xml:space="preserve">${noEval ? '  N/A |   N/A | 0 eval' : `${formatPct(pe.pureIntendedPct, 1).padStart(5)}% | ${formatPct(anyIndelPctVal, 1).padStart(5)}% | ${escapeHtml(ratioTxt)}`}</text>`;
   });
 
   // Legend
@@ -6715,10 +6920,11 @@ export function buildPrimeOutcomeSummarySvg(site, options = {}) {
 // Reports (Markdown & Self-Contained HTML)
 // ---------------------------------------------------------------------------
 
-export function buildReport(run, activeSite, labelFor = (s) => s) {
+export function buildReport(run, activeSite, labelFor = (s) => s, options = {}) {
   const sites = getRunSites(run);
   const displayed = activeSite || sites[0];
   const settings = displayed.settings;
+  const indelScopeMode = options.indelScope === 'full' ? 'full' : 'scoped';
   const totalPassed = run.qcRows.reduce((sum, row) => sum + row.passedReads, 0);
   const totalAligned = run.qcRows.reduce((sum, row) => sum + row.alignedReads, 0);
   const maxEdit = Math.max(0, ...sites.map((site) => site.maxPercent));
@@ -6753,8 +6959,9 @@ export function buildReport(run, activeSite, labelFor = (s) => s) {
   const indelBreakdownRows = sites.flatMap((site) => site.samples.flatMap((sample) => {
     const ind = sample.qc.indelSummary;
     if (!ind) return [];
-    const sc = ind.scoped;
-    return `| ${site.siteName} | ${labelFor(sample.sample)} | ${ind.scopeLabel} | ${formatPct(sc.pureDeletionPct, 2)}% (${sc.pureDeletionReads}) | ${formatPct(sc.pureInsertionPct, 2)}% (${sc.pureInsertionReads}) | ${formatPct(sc.complexDelInsPct, 2)}% (${sc.complexDelInsReads}) | ${formatPct(sc.anyIndelPct, 2)}% (${sc.anyIndelReads}) | ${formatPct(sc.frameshiftOfIndelPct, 1)}% |`;
+    const sc = indelScopeMode === 'full' ? ind.full : ind.scoped;
+    const scLabel = indelScopeMode === 'full' ? 'Full amplicon' : ind.scopeLabel;
+    return `| ${site.siteName} | ${labelFor(sample.sample)} | ${scLabel} | ${formatPct(sc.pureDeletionPct, 2)}% (${sc.pureDeletionReads}) | ${formatPct(sc.pureInsertionPct, 2)}% (${sc.pureInsertionReads}) | ${formatPct(sc.complexDelInsPct, 2)}% (${sc.complexDelInsReads}) | ${formatPct(sc.anyIndelPct, 2)}% (${sc.anyIndelReads}) | ${formatPct(sc.frameshiftOfIndelPct, 1)}% |`;
   }));
   const sampleRows = sites.flatMap((site) => site.samples.map((sample) => `| ${site.siteName} | ${sample.sample} | ${labelFor(sample.sample)} | ${sample.qc.passedReads} | ${sample.qc.alignedReads} | ${sample.qc.lowIdentityReads} | ${sample.qc.lowCoverageReads || 0} | ${sample.qc.uniqueReads} | ${formatPct(sample.qc.meanQuality, 2)} | ${formatPct(sample.qc.meanIdentity * 100, 2)}% | ${formatPct(sample.maxPercent, 3)}% | ${sample.warnings.join('; ') || 'OK'} |`));
 
@@ -6911,14 +7118,16 @@ export function buildHtmlReport(run, activeSite, options = {}) {
     ]);
   })).join('');
 
+  const indelScopeMode = options.indelScope === 'full' ? 'full' : 'scoped';
   const indelBreakdownRows = sites.flatMap((site) => site.samples.flatMap((sample) => {
     const ind = sample.qc.indelSummary;
     if (!ind) return [];
-    const sc = ind.scoped;
+    const sc = indelScopeMode === 'full' ? ind.full : ind.scoped;
+    const scLabel = indelScopeMode === 'full' ? 'Full amplicon' : ind.scopeLabel;
     return htmlRow([
       site.siteName,
       labelFor(sample.sample),
-      ind.scopeLabel,
+      scLabel,
       `${formatPct(sc.pureDeletionPct, 2)}% (${formatInt(sc.pureDeletionReads)})`,
       `${formatPct(sc.pureInsertionPct, 2)}% (${formatInt(sc.pureInsertionReads)})`,
       `${formatPct(sc.complexDelInsPct, 2)}% (${formatInt(sc.complexDelInsReads)})`,

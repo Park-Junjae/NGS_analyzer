@@ -1,7 +1,7 @@
 # CRISPResso2 EMX1 Base Editor Public FASTQ Benchmark
 
-- Engine version: Amplicon Analyzer v2.2.0
-- Created: 2026-12-07 12:32:41
+- Engine version: Amplicon Analyzer v2.2.1
+- Created: 2026-12-07 13:04:06
 - Sites: 1
 - Sample-site analyses: 1
 - QC-passed reads across site analyses: 25000

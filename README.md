@@ -1,4 +1,4 @@
-# Amplicon Analyzer (v2.2)
+# Amplicon Analyzer (v2.2.1)
 
 Amplicon Analyzer is a zero-dependency, 100% client-side static web application and Node.js CLI for amplicon NGS FASTQ QC, paired-end overlap consensus joining, Gotoh affine-gap & Dual-Reference Prime Editing alignment, separate Insertion / Deletion breakdown, Base Editing / TALED / Prime Editing quantification, and publication-ready figure export.
 
@@ -51,10 +51,10 @@ https://park-junjae.github.io/NGS_analyzer/
 | `sample_summary.csv` | One row per sample-site: aligned depth, `read_limit_reached`, target max/mean/indel %, `A>G`/`T>C`/`C>T`/`G>A` target %, bystander max %, expected-edit top pos/ref/%, and Prime read-level % |
 | `processed_mutation_table.csv` | Position-level counts (`ref_reads`, `substitution_reads`, `deletion_reads`, `insertion_reads`, `indel_reads`, `intended_edit_reads`, `unwanted_edit_reads`, `signal_mode`, `A/C/G/T/N`) |
 | `target_window_table.csv` | Target-window subset of the mutation table |
-| `substitution_matrix.csv` | Reference-to-observed substitution counts normalized across all covered positions of each reference base |
+| `substitution_matrix.csv` | Per-position substitution counts (`A/C/G/T`) and covered depth aggregated by reference base |
 | `allele_spectrum_table.csv` | Unique aligned allele sequences, coverage, and canonical edit signatures |
 | `indel_events_table.csv` | Per-sample top deletion & insertion events (position, size, sequence, intended flag, reads, %, frame class) |
-| `prime_editing_summary.svg/.png` | Horizontal stacked Prime Editing outcome summary across all samples with `Pure PE% \| Any Unw Indel% \| Edit:Indel` |
+| `prime_editing_summary[_<site>].svg/.png` | Horizontal stacked Prime Editing outcome summary across all samples with `Pure PE% \| Any Unw Indel% \| Edit:Indel` |
 | `del_ins_profile_<site>_<sample>.svg/.png` | Mirrored Deletion % (top) vs Insertion % (bottom) per-position profile |
 | `allele_report_<site>_<sample>.svg/.png` | Alignment-projected publication allele spectrum report |
 | `base_composition_<site>_<sample>.svg/.png` | Stacked A/C/G/T/Del/Ins base composition chart across target window |
@@ -68,7 +68,7 @@ https://park-junjae.github.io/NGS_analyzer/
 
 ## Validation & Automated Testing
 
-Run the comprehensive 39-test ground-truth, Prime Dual-Reference, security, & independent Gotoh DP oracle fuzz test suite:
+Run the comprehensive 44-test ground-truth, Prime Dual-Reference, multiplexed routing, security, & independent Gotoh DP oracle fuzz test suite:
 
 ```text
 node tools/test-suite.mjs
