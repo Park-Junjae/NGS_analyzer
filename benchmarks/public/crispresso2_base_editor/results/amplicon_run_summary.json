@@ -1,5 +1,5 @@
 {
-  "engineVersion": "2.2.1",
+  "engineVersion": "3.0.0",
   "alignmentParams": {
     "match": 2,
     "mismatch": -2,
@@ -9,7 +9,7 @@
     "kmerSize": 7
   },
   "runName": "CRISPResso2 EMX1 Base Editor Public FASTQ Benchmark",
-  "createdAt": "2026-12-07T04:04:06.830Z",
+  "createdAt": "2026-12-07T08:59:23.802Z",
   "displayedSite": "Primary site",
   "routingMode": "all",
   "indelEventsScope": "scoped",
@@ -72,7 +72,14 @@
       "expectedEdit": {
         "from": "C",
         "to": "T",
-        "label": "C>T"
+        "label": "C>T",
+        "dual": false,
+        "pairs": [
+          {
+            "from": "C",
+            "to": "T"
+          }
+        ]
       },
       "assayType": "cas",
       "assayDetails": {
@@ -87,7 +94,14 @@
         "expectedEdit": {
           "from": "C",
           "to": "T",
-          "label": "C>T"
+          "label": "C>T",
+          "dual": false,
+          "pairs": [
+            {
+              "from": "C",
+              "to": "T"
+            }
+          ]
         }
       },
       "spacerRegion": {
@@ -164,7 +178,7 @@
               "baseLevelPurityPct": 97.63126727200947
             },
             "indelSummary": {
-              "scopeLabel": "Target window ±5 bp (130–149 bp)",
+              "scopeLabel": "Target window +/-5 bp (130-149 bp)",
               "hasScopedWindow": true,
               "scopeMin": 130,
               "scopeMax": 149,

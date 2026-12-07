@@ -2,6 +2,7 @@ import {
   DEMO_REF,
   ENGINE_VERSION,
   PUBLIC_BENCHMARK,
+  alleleReportRange,
   analyzeSample,
   baseNameOf,
   buildAlleleCsv,
@@ -10,7 +11,6 @@ import {
   buildConversionCsv,
   buildDelInsProfileSvg,
   buildExpectedEditSummary,
-  buildFileGroups,
   buildHtmlReport,
   buildIndelDistributionSvg,
   buildIndelEventsCsv,
@@ -28,10 +28,13 @@ import {
   buildSummaryJson,
   buildSvgFigure,
   buildTargetCsv,
+  buildTargetMatrixData,
+  classifyReadPrimeDetails,
   clip,
   computePngCanvasSize,
   csvEncode,
   deriveAssayFromValues,
+  detectEndogenousSnpCandidates,
   escapeHtml,
   formatBytes,
   formatInt,
@@ -46,7 +49,6 @@ import {
   inferSampleName,
   isFastqName,
   isHiddenSystemFile,
-  normalizeAssayType,
   normalizePattern,
   normalizeReadLimit,
   normalizeSeq,
@@ -57,6 +59,7 @@ import {
   parseSampleRangeValues,
   parseSettingCsv,
   parseTargets,
+  projectAlleleWindow,
   recomputeSampleSignal,
   releaseDpBuffers,
   routeSampleToSites,
@@ -68,32 +71,55 @@ import {
   wilsonCI95
 } from './core.js';
 import { buildZipBytes } from './zip.js';
+import { I18N, loadSavedLang, saveLang } from './i18n.js';
 
 const PRESETS_KEY = 'aa_presets_v2';
-const AUTOSAVE_KEY = 'aa_autosave_v2';
+const AUTOSAVE_KEY = 'aa_autosave_v3';
+const SPCAS9_WT_SCAFFOLD = 'GTTTTAGAGCTAGAAATAGCAAGTTAAAATAAGGCTAGTCCGTTATCAACTTGAAAAAGTGGCACCGAGTCGGTGC';
+const SPCAS9_FE_SCAFFOLD = 'GTTTAAGAGCTATGCTGGAAACAGCATAGCAAGTTTAAATAAGGCTAGTCCGTTATCAACTTGAAAAAGTGGCACCGAGTCGGTGC';
+const PRIME_DEMO_REF = 'GGAAACGCCCATGCAATTAGTCTATTTCTGCTGCAAGTAAGCATGCATTTGTAGGCTTGATGCTTTTTTTCTGCTTCTCCAGCCCTGGCCTGGGTCAATCCTTGGGGCCCAGACTGAGCACGTGATGGCAGAGGAAAGGAAGCCCTGCTTCCTCCAGAGGGCGTCGCAGGACAGCTTTTCCTAGACAGGG';
 
 const $ = (id) => document.getElementById(id);
 
 const els = {
+  langSwitch: $('langSwitch'),
+  exampleSelect: $('exampleSelect'),
+  topZipBtn: $('topZipBtn'),
+  mobSetupBtn: $('mobSetupBtn'),
+  mobResultsBtn: $('mobResultsBtn'),
+  setupRail: $('setupRail'),
+  workspaceMain: $('workspaceMain'),
+  assaySegment: $('assaySegment'),
+  assayType: $('assayType'),
+  assayFields: $('assayFields'),
+  expectedEditField: $('expectedEditField'),
+  targetsField: $('targetsField'),
   runName: $('runName'),
   siteName: $('siteName'),
   referenceSeq: $('referenceSeq'),
   refRuler: $('refRuler'),
+  refRulerExpanded: $('refRulerExpanded'),
+  rulerModal: $('rulerModal'),
   settingCsvInput: $('settingCsvInput'),
   settingTemplateBtn: $('settingTemplateBtn'),
-  assayType: $('assayType'),
-  assayFields: $('assayFields'),
   targets: $('targets'),
   minDepth: $('minDepth'),
   siteManifest: $('siteManifest'),
   routingField: $('routingField'),
   routingMode: $('routingMode'),
+  multiSiteAccordion: $('multiSiteAccordion'),
+  multiSiteMeta: $('multiSiteMeta'),
+  advSummaryMeta: $('advSummaryMeta'),
   presetSelect: $('presetSelect'),
   savePresetBtn: $('savePresetBtn'),
   deletePresetBtn: $('deletePresetBtn'),
   fileInput: $('fileInput'),
   folderInput: $('folderInput'),
   fileBadge: $('fileBadge'),
+  fileSummaryBar: $('fileSummaryBar'),
+  fileSummaryText: $('fileSummaryText'),
+  toggleFileListBtn: $('toggleFileListBtn'),
+  clearFilesBtn: $('clearFilesBtn'),
   fileList: $('fileList'),
   drop: $('drop'),
   minQ: $('minQ'),
@@ -110,20 +136,26 @@ const els = {
   expectedEdit: $('expectedEdit'),
   dropN: $('dropN'),
   autoPair: $('autoPair'),
-  runBadge: $('runBadge'),
+  preflightDrawer: $('preflightDrawer'),
+  preflightTrigger: $('preflightTrigger'),
+  preflightDot: $('preflightDot'),
+  preflightStatusLabel: $('preflightStatusLabel'),
+  preflightShortText: $('preflightShortText'),
+  preflightBody: $('preflightBody'),
+  progressWrap: $('progressWrap'),
   progressBar: $('progressBar'),
   progressText: $('progressText'),
   progressStats: $('progressStats'),
-  preflightBadge: $('preflightBadge'),
-  preflightBody: $('preflightBody'),
-  exportBadge: $('exportBadge'),
-  guardrailBanner: $('guardrailBanner'),
+  runBtn: $('runBtn'),
+  cancelBtn: $('cancelBtn'),
   log: $('log'),
-  figureWrap: $('figureWrap'),
+  welcomeStage: $('welcomeStage'),
+  resultsContainer: $('resultsContainer'),
+  diagnosticStack: $('diagnosticStack'),
+  heatmapTitle: $('heatmapTitle'),
   figureSubtitle: $('figureSubtitle'),
-  cellInspector: $('cellInspector'),
-  sitePicker: $('sitePicker'),
   siteSelect: $('siteSelect'),
+  cropSegment: $('cropSegment'),
   cropSelect: $('cropSelect'),
   scaleSelect: $('scaleSelect'),
   controlSelect: $('controlSelect'),
@@ -133,12 +165,19 @@ const els = {
   zoomResetBtn: $('zoomResetBtn'),
   zoomLabel: $('zoomLabel'),
   visiblePngBtn: $('visiblePngBtn'),
-  visiblePngSideBtn: $('visiblePngSideBtn'),
-  tabBody: $('tabBody'),
-  publicBenchmarkBtn: $('publicBenchmarkBtn')
+  sortBtn: $('sortBtn'),
+  copySettingsBtn: $('copySettingsBtn'),
+  figureWrap: $('figureWrap'),
+  bgVisualStrip: $('bgVisualStrip'),
+  cellInspector: $('cellInspector'),
+  tabBody: $('tabBody')
 };
 
 const state = {
+  lang: loadSavedLang(),
+  mobilePane: 'setup',
+  fileListOpen: false,
+  drawerOpen: false,
   files: [],
   results: null,
   labels: new Map(),
@@ -147,9 +186,15 @@ const state = {
   selectedSiteId: '',
   sortByMax: false,
   overviewSort: { key: 'sample', direction: 'asc' },
+  searchQuery: '',
+  hideLowDepth: false,
+  pinnedControlBySite: new Map(),
+  primeChartSortByPure: true,
+  primeChartMaxRows: 24,
   processing: false,
   cancelRequested: false,
   activeWorker: null,
+  lastRunSec: '',
   log: [],
   lastRulerClickPos: null,
   importedExtraSites: [],
@@ -161,7 +206,7 @@ const state = {
   indelScope: 'scoped',
   inspectedCell: null,
   controlSampleBySite: new Map(),
-  figureView: { scale: 1, fit: false, dragging: false, dragX: 0, dragY: 0, scrollLeft: 0, scrollTop: 0 }
+  figureView: { scale: 1, fit: true, dragging: false, dragX: 0, dragY: 0, scrollLeft: 0, scrollTop: 0 }
 };
 
 let labelRenderTimer = null;
@@ -169,7 +214,62 @@ let autosaveTimer = null;
 let liveTargetTimer = null;
 
 // ---------------------------------------------------------------------------
-// Logging & Progress UI
+// Bilingual i18n Helpers
+// ---------------------------------------------------------------------------
+
+function t(key, ...args) {
+  const dict = I18N[state.lang] || I18N.en;
+  const entry = dict[key] ?? I18N.en[key] ?? key;
+  return typeof entry === 'function' ? entry(...args) : entry;
+}
+
+function applyLanguage() {
+  document.documentElement.lang = state.lang === 'ko' ? 'ko' : 'en';
+  document.querySelectorAll('#langSwitch [data-lang]').forEach((btn) => {
+    const active = btn.dataset.lang === state.lang;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+  document.querySelectorAll('[data-i18n]').forEach((node) => {
+    const key = node.dataset.i18n;
+    const val = t(key);
+    if (typeof val === 'string') node.textContent = val;
+  });
+  if (state.processing && els.runBtn) els.runBtn.textContent = t('runningBtn');
+  if (els.referenceSeq) els.referenceSeq.placeholder = t('refPlaceholder');
+  if (els.targets) els.targets.placeholder = t('targetsPh');
+  if (els.readLimit) els.readLimit.placeholder = t('readLimitPh');
+  if (els.toggleFileListBtn) {
+    els.toggleFileListBtn.textContent = state.fileListOpen ? t('hideFileList') : t('showFileList');
+  }
+  renderPresetSelect();
+  renderAssayFields();
+  syncAssayChrome();
+  renderFiles();
+  updateAdvSummaryMeta();
+  renderSummary();
+  renderDiagnostics();
+  renderFigure();
+  renderTab();
+  renderLog();
+}
+
+function setMobilePane(pane) {
+  state.mobilePane = pane === 'results' ? 'results' : 'setup';
+  const showSetup = state.mobilePane === 'setup';
+  els.setupRail.classList.toggle('mobile-hidden', !showSetup);
+  els.workspaceMain.classList.toggle('mobile-hidden', showSetup);
+  els.mobSetupBtn.classList.toggle('active', showSetup);
+  els.mobSetupBtn.setAttribute('aria-selected', showSetup ? 'true' : 'false');
+  els.mobResultsBtn.classList.toggle('active', !showSetup);
+  els.mobResultsBtn.setAttribute('aria-selected', !showSetup ? 'true' : 'false');
+  if (!showSetup && state.results) {
+    requestAnimationFrame(() => applyFigureView());
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Logging, Progress & Drawer UI
 // ---------------------------------------------------------------------------
 
 function addLog(message, type = 'info') {
@@ -179,8 +279,9 @@ function addLog(message, type = 'info') {
 }
 
 function renderLog() {
+  if (!els.log) return;
   if (!state.log.length) {
-    els.log.innerHTML = '<div class="log-row">No run activity yet.</div>';
+    els.log.innerHTML = `<div class="log-row">${escapeHtml(t('noLogYet'))}</div>`;
     return;
   }
   els.log.innerHTML = state.log.map((row) => {
@@ -191,24 +292,17 @@ function renderLog() {
   }).join('');
 }
 
-function setProgress(percent, message, statsText = '') {
-  els.progressBar.style.width = `${Math.max(0, Math.min(100, percent))}%`;
-  els.progressText.textContent = message;
+function setProgress(percent, message, statsText = '', show = true) {
+  if (els.progressWrap) els.progressWrap.style.display = show ? 'grid' : 'none';
+  if (els.progressBar) els.progressBar.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+  if (els.progressText) els.progressText.textContent = message;
   if (els.progressStats) els.progressStats.textContent = statsText;
 }
 
-function setRunBadge(text, kind) {
-  els.runBadge.textContent = text;
-  els.runBadge.className = `badge ${kind || ''}`.trim();
-}
-
-function setStep(activeStep, completedSteps) {
-  const completed = new Set(completedSteps || []);
-  document.querySelectorAll('.step').forEach((step) => {
-    const name = step.dataset.step;
-    step.classList.toggle('active', name === activeStep);
-    step.classList.toggle('done', completed.has(name));
-  });
+function setDrawerOpen(open) {
+  state.drawerOpen = !!open;
+  els.preflightDrawer.classList.toggle('open', state.drawerOpen);
+  els.preflightTrigger.setAttribute('aria-expanded', state.drawerOpen ? 'true' : 'false');
 }
 
 function labelFor(sample) {
@@ -228,7 +322,7 @@ function currentSite() {
 }
 
 // ---------------------------------------------------------------------------
-// Presets & Auto-Save (localStorage)
+// Presets & Auto-Save
 // ---------------------------------------------------------------------------
 
 function loadPresetsFromStorage() {
@@ -244,17 +338,14 @@ function loadPresetsFromStorage() {
 }
 
 function savePresetsToStorage(presets) {
-  try {
-    localStorage.setItem(PRESETS_KEY, JSON.stringify(presets));
-  } catch {
-    // ignore quota errors
-  }
+  try { localStorage.setItem(PRESETS_KEY, JSON.stringify(presets)); } catch { /* ignore */ }
 }
 
 function renderPresetSelect() {
+  if (!els.presetSelect) return;
   const presets = loadPresetsFromStorage();
   const current = els.presetSelect.value;
-  els.presetSelect.innerHTML = '<option value="">Saved site presets...</option>' +
+  els.presetSelect.innerHTML = `<option value="">${escapeHtml(t('presetsPlaceholder'))}</option>` +
     presets.map((p) => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)} (${p.reference.length} bp, ${escapeHtml(p.assayType || 'custom')})</option>`).join('');
   if (presets.some((p) => p.name === current)) els.presetSelect.value = current;
 }
@@ -295,7 +386,7 @@ function applyFormSnapshot(snap) {
   if (snap.runName != null) els.runName.value = snap.runName;
   if (snap.siteName != null) els.siteName.value = snap.siteName;
   if (snap.reference != null) els.referenceSeq.value = snap.reference;
-  if (snap.assayType != null) els.assayType.value = snap.assayType;
+  if (snap.assayType != null) setAssayTypeUi(snap.assayType, { skipRender: true });
   renderAssayFields();
   applyImportedAssayValues(els.assayType.value, snap.assayValues || {});
   if (snap.targets != null) els.targets.value = snap.targets;
@@ -316,78 +407,134 @@ function applyFormSnapshot(snap) {
   if (snap.sampleStart != null) els.sampleStart.value = snap.sampleStart;
   if (snap.sampleEnd != null) els.sampleEnd.value = snap.sampleEnd;
   if (snap.expectedSampleCount != null) els.expectedSampleCount.value = snap.expectedSampleCount;
+  if (snap.expectedEdit != null) els.expectedEdit.value = snap.expectedEdit;
   if (snap.signalMode != null) els.signalMode.value = snap.signalMode;
   syncSignalModeOptions(els.assayType.value);
-  if (snap.expectedEdit != null) els.expectedEdit.value = snap.expectedEdit;
+  syncAssayChrome();
   if (snap.dropN != null) els.dropN.checked = !!snap.dropN;
   if (snap.autoPair != null) els.autoPair.checked = !!snap.autoPair;
+  updateAdvSummaryMeta();
 }
 
 function scheduleAutosave() {
   clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => {
-    try {
-      localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(captureFormSnapshot()));
-    } catch {
-      // ignore storage errors
-    }
+    try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(captureFormSnapshot())); } catch { /* ignore */ }
   }, 250);
 }
 
+function updateAdvSummaryMeta() {
+  if (!els.advSummaryMeta) return;
+  let mods = 0;
+  if (String(els.minDepth.value) !== '100') mods += 1;
+  if (String(els.minQ.value) !== '20') mods += 1;
+  if (String(els.minIdentity.value) !== '80') mods += 1;
+  if (String(els.minCoverage.value) !== '70') mods += 1;
+  if (String(els.minBaseQ.value) !== '0') mods += 1;
+  if (String(els.trimQ.value) !== '0') mods += 1;
+  if (String(els.minLen.value) !== '30') mods += 1;
+  if (String(els.readLimit.value).trim()) mods += 1;
+  if (String(els.sampleStart.value).trim() || String(els.sampleEnd.value).trim()) mods += 1;
+  if (!els.dropN.checked) mods += 1;
+  if (!els.autoPair.checked) mods += 1;
+  els.advSummaryMeta.textContent = mods ? t('advModified', mods) : t('advDefault');
+  els.advSummaryMeta.classList.toggle('modified', mods > 0);
+}
+
 // ---------------------------------------------------------------------------
-// Assay UI, Interactive Amplicon Ruler, & Multi-site Configs
+// Assay UI, Segmented Controls & Interactive Ruler
 // ---------------------------------------------------------------------------
+
+function setAssayTypeUi(type, options = {}) {
+  const valid = ['custom', 'cas', 'tale', 'prime'].includes(type) ? type : 'custom';
+  els.assayType.value = valid;
+  document.querySelectorAll('#assaySegment [data-assay]').forEach((btn) => {
+    const active = btn.dataset.assay === valid;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+  syncAssayChrome();
+  if (!options.skipRender) {
+    renderAssayFields();
+  }
+}
+
+function syncAssayChrome() {
+  const type = els.assayType.value;
+  const isPrime = type === 'prime';
+  if (els.expectedEditField) els.expectedEditField.style.display = isPrime ? 'none' : '';
+  if (els.targetsField) {
+    const hasManual = els.targets.dataset.manualOverride === '1' && Boolean(els.targets.value.trim());
+    els.targetsField.style.display = (isPrime && !hasManual) ? 'none' : '';
+  }
+}
+
+function setCropModeUi(mode) {
+  const valid = ['full', 'target20', 'target10'].includes(mode) ? mode : 'full';
+  els.cropSelect.value = valid;
+  document.querySelectorAll('#cropSegment [data-crop]').forEach((btn) => {
+    const active = btn.dataset.crop === valid;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+}
 
 function syncSignalModeOptions(assayType = els.assayType?.value) {
   if (!els.signalMode) return;
   const isPrime = assayType === 'prime';
+  const hasExpected = Boolean(parseExpectedEdit(els.expectedEdit?.value || ''));
   Array.from(els.signalMode.options || []).forEach((opt) => {
     if (opt.value === 'intended' || opt.value === 'unwanted') {
       opt.disabled = !isPrime;
+    } else if (opt.value === 'expected') {
+      opt.disabled = isPrime || !hasExpected;
     }
   });
   if (!isPrime && (els.signalMode.value === 'intended' || els.signalMode.value === 'unwanted')) {
     els.signalMode.value = 'all';
   }
+  if ((isPrime || !hasExpected) && els.signalMode.value === 'expected') {
+    els.signalMode.value = isPrime ? 'intended' : 'all';
+  }
 }
 
 function renderAssayFields() {
   const type = els.assayType.value;
-  const value = (id, fallback) => $(id)?.value || fallback;
+  const value = (id, fallback) => $(id)?.value ?? fallback;
   if (type === 'cas') {
     els.assayFields.innerHTML = `
-      <div class="inline-grid">
+      <div class="inline-2">
         <div class="field">
-          <label for="casSpacer">Spacer / guide sequence</label>
-          <input id="casSpacer" value="${escapeHtml(value('casSpacer', ''))}" placeholder="e.g. 20 nt guide sequence">
+          <label for="casSpacer">${escapeHtml(t('casSpacer'))}</label>
+          <input id="casSpacer" value="${escapeHtml(value('casSpacer', ''))}" placeholder="${escapeHtml(t('casSpacerPh'))}">
         </div>
         <div class="field">
-          <label for="casPam">PAM pattern</label>
-          <input id="casPam" value="${escapeHtml(value('casPam', 'NGG'))}" placeholder="e.g. NGG, TTTV">
+          <label for="casPam">${escapeHtml(t('casPam'))}</label>
+          <input id="casPam" value="${escapeHtml(value('casPam', 'NGG'))}" placeholder="NGG, TTTV">
         </div>
       </div>
       <div class="field">
-        <label for="casWindow">Targeting window within spacer</label>
-        <input id="casWindow" value="${escapeHtml(value('casWindow', '4-8'))}" placeholder="e.g. 4-8, 4-13">
+        <label for="casWindow">${escapeHtml(t('casWindow'))}</label>
+        <input id="casWindow" value="${escapeHtml(value('casWindow', '4-8'))}" placeholder="4-8, 4-13">
       </div>
     `;
   } else if (type === 'tale') {
     els.assayFields.innerHTML = `
       <div class="field">
-        <label for="taleLeft">Left TALE binding site</label>
-        <input id="taleLeft" value="${escapeHtml(value('taleLeft', ''))}" placeholder="Left TALE binding sequence">
+        <label for="taleLeft">${escapeHtml(t('taleLeft'))}</label>
+        <input id="taleLeft" value="${escapeHtml(value('taleLeft', ''))}" placeholder="${escapeHtml(t('taleLeftPh'))}">
       </div>
       <div class="field">
-        <label for="taleRight">Right TALE binding site</label>
-        <input id="taleRight" value="${escapeHtml(value('taleRight', ''))}" placeholder="Right TALE binding sequence">
+        <label for="taleRight">${escapeHtml(t('taleRight'))}</label>
+        <input id="taleRight" value="${escapeHtml(value('taleRight', ''))}" placeholder="${escapeHtml(t('taleRightPh'))}">
       </div>
-      <div class="inline-grid">
+      <div class="inline-2">
         <div class="field">
-          <label for="taleSpacer">Known spacer fallback</label>
-          <input id="taleSpacer" value="${escapeHtml(value('taleSpacer', ''))}" placeholder="Optional spacer-only">
+          <label for="taleSpacer">${escapeHtml(t('taleSpacer'))}</label>
+          <input id="taleSpacer" value="${escapeHtml(value('taleSpacer', ''))}" placeholder="Spacer-only">
         </div>
         <div class="field">
-          <label for="talePadding">Spacer padding</label>
+          <label for="talePadding">${escapeHtml(t('talePadding'))}</label>
           <input id="talePadding" type="number" min="0" step="1" value="${escapeHtml(value('talePadding', '0'))}">
         </div>
       </div>
@@ -395,31 +542,36 @@ function renderAssayFields() {
   } else if (type === 'prime') {
     els.assayFields.innerHTML = `
       <div class="field">
-        <label for="primeEditedSeq">Intended edited amplicon sequence</label>
-        <textarea id="primeEditedSeq" class="compact" spellcheck="false" placeholder="Paste full amplicon after intended PE (supports large insertions &amp; deletions via dual-reference alignment)">${escapeHtml(value('primeEditedSeq', ''))}</textarea>
+        <label for="primeEditedSeq">${escapeHtml(t('primeEditedSeq'))}</label>
+        <textarea id="primeEditedSeq" class="short" spellcheck="false" placeholder="${escapeHtml(t('primeEditedPh'))}">${escapeHtml(value('primeEditedSeq', ''))}</textarea>
       </div>
       <div class="field">
-        <label for="primeEdits">Intended edits (optional if edited amplicon pasted)</label>
-        <input id="primeEdits" value="${escapeHtml(value('primeEdits', ''))}" placeholder="e.g. C45T, 52insATG, del61-63">
+        <label for="primeEdits">${escapeHtml(t('primeEdits'))}</label>
+        <input id="primeEdits" value="${escapeHtml(value('primeEdits', ''))}" placeholder="${escapeHtml(t('primeEditsPh'))}">
       </div>
-      <div class="inline-grid">
+      <div class="inline-2">
         <div class="field">
-          <label for="primeWindow">PE quantification window (&plusmn; bp)</label>
-          <input id="primeWindow" type="number" min="0" max="200" step="1" value="${escapeHtml($( 'primeWindow' ) ? $('primeWindow').value : '15')}" title="0 = full amplicon; 10-20 bp ignores distant primer-end indels and distal SNPs">
+          <label for="primeWindow">${escapeHtml(t('primeWindow'))}</label>
+          <input id="primeWindow" type="number" min="0" max="200" step="1" value="${escapeHtml($('primeWindow') ? $('primeWindow').value : '15')}">
         </div>
         <div class="field">
-          <label for="primeIgnore">Ignore regions</label>
-          <input id="primeIgnore" value="${escapeHtml(value('primeIgnore', ''))}" placeholder="e.g. 1-24, 82-110">
+          <label for="primeIgnore">${escapeHtml(t('primeIgnore'))}</label>
+          <input id="primeIgnore" value="${escapeHtml(value('primeIgnore', ''))}" placeholder="${escapeHtml(t('primeIgnorePh'))}">
         </div>
       </div>
       <div class="field">
-        <label for="primeScaffold">pegRNA scaffold 3&prime; tail or full 5&prime;&rarr;3&prime; scaffold (optional)</label>
-        <input id="primeScaffold" value="${escapeHtml(value('primeScaffold', ''))}" placeholder="e.g. GGCACCGAGTCGGTGC (checks RT scaffold readthrough)">
+        <label for="primeScaffold">${escapeHtml(t('primeScaffold'))}</label>
+        <input id="primeScaffold" value="${escapeHtml(value('primeScaffold', ''))}" placeholder="${escapeHtml(t('primeScaffoldPh'))}">
+        <div class="quick-chips">
+          <button class="chip-action" type="button" data-scaffold-preset="wt">${escapeHtml(t('scafSpCas9'))}</button>
+          <button class="chip-action" type="button" data-scaffold-preset="fe">${escapeHtml(t('scafFE'))}</button>
+          <button class="chip-action" type="button" data-scaffold-preset="clear">${escapeHtml(t('scafClear'))}</button>
+        </div>
       </div>
-      <div id="primePreview" class="hint" style="margin-top:4px;font-weight:700;color:var(--accent);overflow-wrap:anywhere;word-break:break-word"></div>
+      <p id="primePreview" class="hint accent"></p>
     `;
   } else {
-    els.assayFields.innerHTML = '<p class="hint">Custom mode uses Target positions directly (click bases on the ruler above).</p>';
+    els.assayFields.innerHTML = `<p class="hint">${escapeHtml(t('customHint'))}</p>`;
   }
 }
 
@@ -489,7 +641,7 @@ function getSettings(referenceOverride) {
     minDepth: Math.max(0, Number(els.minDepth.value) || 0),
     expectedSampleCount: expectedSampleCount(),
     signalMode: els.signalMode.value,
-    expectedEdit: parseExpectedEdit(els.expectedEdit.value),
+    expectedEdit: els.assayType.value === 'prime' ? null : parseExpectedEdit(els.expectedEdit.value),
     sampleRange: getSampleNumberRange(),
     assayType: els.assayType.value,
     targets: assay.targets,
@@ -563,7 +715,6 @@ function getSiteConfigs(primaryReference) {
     settings: primarySettings
   };
 
-  // Use rich imported multi-site configs if siteManifest still matches imported summary text
   if (state.importedExtraSites.length) {
     const expectedManifestText = state.importedExtraSites.map((s) => [s.siteName, s.reference, s.targetsText].map((v) => csvEncode(v, false)).join(',')).join('\n');
     if (els.siteManifest.value.trim() === expectedManifestText.trim()) {
@@ -601,18 +752,15 @@ function getSiteConfigs(primaryReference) {
   return [primary, ...parseSiteManifest(els.siteManifest.value, primarySettings)];
 }
 
-function renderRefRuler(referenceOverride = null, settingsOverride = null) {
-  if (!els.refRuler) return;
-  const reference = referenceOverride != null ? referenceOverride : normalizeSeq(els.referenceSeq.value);
+function buildRulerHtml(reference, settings) {
   if (!reference.length) {
-    els.refRuler.innerHTML = '<span class="hint">Enter a reference sequence to enable interactive target clicking.</span>';
-    return;
+    return `<p class="hint">${escapeHtml(t('rulerEmpty'))}</p>`;
   }
-  const settings = settingsOverride || getSettings(reference);
   const targets = settings.targets || new Set();
   const details = settings.assayDetails || {};
   const spacerRegion = settings.spacerRegion;
   const primeModel = settings.primeModel;
+  const isTale = settings.assayType === 'tale' && spacerRegion;
 
   const pamSet = new Set();
   if (details.pamStart && details.pamEnd) {
@@ -631,14 +779,14 @@ function renderRefRuler(referenceOverride = null, settingsOverride = null) {
 
   let html = `
     <div class="ruler-head">
-      <span><strong>${formatInt(reference.length)} bp</strong> · Click base to toggle target (Shift+click range)</span>
+      <span><strong>${formatInt(reference.length)} bp</strong> · ${escapeHtml(t('rulerHint'))}</span>
       <span class="ruler-legend">
-        <span><i class="ruler-dot" style="background:#d60000"></i>Target</span>
-        ${spacerRegion ? '<span><i class="ruler-dot" style="background:#22c55e"></i>Spacer</span>' : ''}
-        ${pamSet.size ? '<span><i class="ruler-dot" style="background:#8b5cf6"></i>PAM</span>' : ''}
-        ${taleBindSet.size ? '<span><i class="ruler-dot" style="background:#0ea5e9"></i>TALE</span>' : ''}
+        <span><i class="ruler-dot" style="background:#b42318"></i>Target</span>
+        ${spacerRegion ? '<span><i class="ruler-dot" style="background:#157347"></i>Spacer</span>' : ''}
+        ${pamSet.size ? '<span><i class="ruler-dot" style="background:#6d28d9"></i>PAM</span>' : ''}
+        ${taleBindSet.size ? '<span><i class="ruler-dot" style="background:#0c5c78"></i>TALE</span>' : ''}
         ${peWindowRange ? `<span><i class="ruler-dot" style="background:#38bdf8"></i>PE ±${peWindowRange.pad}bp</span>` : ''}
-        ${intendedSet.size ? '<span><i class="ruler-dot" style="background:#f59e0b"></i>Intended</span>' : ''}
+        ${intendedSet.size ? '<span><i class="ruler-dot" style="background:#d97706"></i>Intended</span>' : ''}
       </span>
     </div>
     <div class="ruler-scroll"><div class="ruler-row">`;
@@ -654,10 +802,23 @@ function renderRefRuler(referenceOverride = null, settingsOverride = null) {
     if (intendedSet.has(pos)) classes.push('is-intended');
     if (ignoreSet.has(pos)) classes.push('is-ignore');
     const tick = (pos === 1 || pos % 10 === 0) ? String(pos) : '';
-    html += `<span class="${classes.join(' ')}" data-ruler-pos="${pos}" title="Pos ${pos} (${ch})"><span class="ruler-tick">${tick}</span><span class="ruler-base">${escapeHtml(ch)}</span></span>`;
+    const spIdx = (isTale && pos >= spacerRegion.start && pos <= spacerRegion.end) ? (pos - spacerRegion.start + 1) : '';
+    const spTick = spIdx ? `<span class="ruler-subtick">${spIdx}</span>` : (isTale ? '<span class="ruler-subtick"></span>' : '');
+    const titleStr = spIdx ? `Pos ${pos} (${ch}), Spacer ${spIdx}` : `Pos ${pos} (${ch})`;
+    html += `<span class="${classes.join(' ')}" data-ruler-pos="${pos}" tabindex="0" role="button" aria-pressed="${targets.has(pos) ? 'true' : 'false'}" title="${escapeHtml(titleStr)}"><span class="ruler-tick">${tick}</span><span class="ruler-base">${escapeHtml(ch)}</span>${spTick}</span>`;
   }
   html += '</div></div>';
-  els.refRuler.innerHTML = html;
+  return html;
+}
+
+function renderRefRuler(referenceOverride = null, settingsOverride = null) {
+  const reference = referenceOverride != null ? referenceOverride : normalizeSeq(els.referenceSeq.value);
+  const settings = settingsOverride || getSettings(reference);
+  const html = buildRulerHtml(reference, settings);
+  if (els.refRuler) els.refRuler.innerHTML = html;
+  if (els.refRulerExpanded && els.rulerModal?.classList.contains('open')) {
+    els.refRulerExpanded.innerHTML = html;
+  }
 }
 
 function handleRulerClick(pos, shiftKey) {
@@ -678,11 +839,12 @@ function handleRulerClick(pos, shiftKey) {
   state.lastRulerClickPos = pos;
   els.targets.value = formatTargetSet(targets);
   els.targets.dataset.manualOverride = targets.size ? '1' : '';
+  syncAssayChrome();
   applyLiveTargetUpdate();
 }
 
 // ---------------------------------------------------------------------------
-// File Management, Drag-and-Drop (Files, Recursive Folders, & CSV)
+// File Management & Recursive Drag-and-Drop
 // ---------------------------------------------------------------------------
 
 function fileDisplayName(file) {
@@ -694,14 +856,8 @@ function addFiles(fileList) {
   const added = [];
   let skippedHidden = 0;
   for (const file of incoming) {
-    if (isHiddenSystemFile(file)) {
-      skippedHidden += 1;
-      continue;
-    }
-    if (/\.csv$/i.test(file.name)) {
-      importSettingCsvFile(file);
-      continue;
-    }
+    if (isHiddenSystemFile(file)) { skippedHidden += 1; continue; }
+    if (/\.csv$/i.test(file.name)) { importSettingCsvFile(file); continue; }
     if (!isFastqName(file.name)) {
       addLog(`${fileDisplayName(file)} is not a supported FASTQ/CSV file.`, 'warn');
       continue;
@@ -712,13 +868,8 @@ function addFiles(fileList) {
       added.push(fileDisplayName(file));
     }
   }
-  if (skippedHidden) {
-    addLog(`Skipped ${skippedHidden} hidden/macOS metadata file(s) (e.g. __MACOSX / ._ files).`, 'info');
-  }
-  if (added.length) {
-    addLog(`Added ${added.length} FASTQ file(s).`, 'ok');
-    setStep('files', ['setup']);
-  }
+  if (skippedHidden) addLog(`Skipped ${skippedHidden} hidden/macOS metadata file(s).`, 'info');
+  if (added.length) addLog(`Added ${added.length} FASTQ file(s).`, 'ok');
   renderFiles();
   renderSummary();
 }
@@ -755,47 +906,56 @@ async function collectFilesFromDataTransfer(dataTransfer) {
     }
   });
 
-  // Synchronously capture all entries and fallback files BEFORE the first await
-  // (WHATWG clears DataTransfer after the synchronous drop event turn).
   const fallbackFiles = Array.from(dataTransfer?.files || []);
   const entries = items
     .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
     .filter(Boolean);
   if (entries.length) {
-    for (const entry of entries) {
-      await readEntry(entry);
-    }
+    for (const entry of entries) await readEntry(entry);
     return files.length ? files : fallbackFiles;
   }
   return fallbackFiles;
 }
 
 function renderFiles() {
-  els.fileBadge.textContent = `${state.files.length} files`;
+  const pairOpt = { autoPair: els.autoPair ? els.autoPair.checked : true };
+  const groups = groupFiles(state.files, getSampleNumberRange(), pairOpt);
+  els.fileBadge.textContent = state.lang === 'ko' ? `${state.files.length}개` : `${state.files.length} files`;
+  els.clearFilesBtn.style.display = state.files.length ? '' : 'none';
+
   if (!state.files.length) {
-    els.fileList.innerHTML = '<p class="hint">No FASTQ files have been added yet.</p>';
+    els.fileSummaryBar.style.display = 'none';
+    els.fileList.classList.add('collapsed');
+    els.fileList.innerHTML = '';
     renderPreflight();
     return;
   }
-  const allNames = state.files.map((f) => baseNameOf(f));
-  const pairOpt = { autoPair: els.autoPair ? els.autoPair.checked : true };
-  const maxShown = 180;
-  const visibleFiles = state.files.slice(0, maxShown);
-  const hiddenCount = state.files.length - visibleFiles.length;
-  els.fileList.innerHTML = visibleFiles.map((file, idx) => {
-    const sample = inferSampleName(file.name, allNames, pairOpt);
-    const role = inferReadRole(file.name, allNames, pairOpt);
-    const displayName = fileDisplayName(file);
-    return `
-      <div class="file-row">
-        <div>
-          <strong>${escapeHtml(displayName)}</strong>
-          <span>${escapeHtml(sample)} - ${escapeHtml(role)} - ${formatBytes(file.size)}</span>
+
+  els.fileSummaryBar.style.display = 'flex';
+  els.fileSummaryText.textContent = t('filesQueued', state.files.length, groups.length);
+  els.toggleFileListBtn.textContent = state.fileListOpen ? t('hideFileList') : t('showFileList');
+  els.fileList.classList.toggle('collapsed', !state.fileListOpen);
+
+  if (state.fileListOpen) {
+    const allNames = state.files.map((f) => baseNameOf(f));
+    const maxShown = 180;
+    const visibleFiles = state.files.slice(0, maxShown);
+    const hiddenCount = state.files.length - visibleFiles.length;
+    els.fileList.innerHTML = visibleFiles.map((file, idx) => {
+      const sample = inferSampleName(file.name, allNames, pairOpt);
+      const role = inferReadRole(file.name, allNames, pairOpt);
+      const displayName = fileDisplayName(file);
+      return `
+        <div class="file-row">
+          <div>
+            <strong>${escapeHtml(displayName)}</strong>
+            <span>${escapeHtml(sample)} · ${escapeHtml(role)} · ${formatBytes(file.size)}</span>
+          </div>
+          <button class="remove-file" data-remove-file="${idx}" type="button" aria-label="Remove ${escapeHtml(displayName)}">×</button>
         </div>
-        <button class="remove-file" data-remove-file="${idx}" type="button" aria-label="Remove ${escapeHtml(displayName)}">x</button>
-      </div>
-    `;
-  }).join('') + (hiddenCount > 0 ? `<p class="hint">Showing first ${formatInt(maxShown)} files (${formatInt(hiddenCount)} more queued).</p>` : '');
+      `;
+    }).join('') + (hiddenCount > 0 ? `<p class="hint">Showing first ${formatInt(maxShown)} files (${formatInt(hiddenCount)} more queued).</p>` : '');
+  }
   renderPreflight();
 }
 
@@ -818,48 +978,47 @@ function renderPreflight() {
   } catch (error) {
     warnings.push(error.message || String(error));
   }
+  if (els.multiSiteMeta) {
+    els.multiSiteMeta.textContent = t('sitesCount', siteConfigs.length);
+    els.multiSiteMeta.classList.toggle('modified', siteConfigs.length > 1);
+  }
   if (els.routingField) els.routingField.style.display = siteConfigs.length > 1 ? '' : 'none';
 
-  if (!state.files.length) warnings.push('No FASTQ files have been added.');
+  if (!state.files.length) warnings.push(t('preflightEmpty'));
   if (sampleRange.warning) warnings.push(sampleRange.warning);
   if (state.files.length && sampleRange.active && !sampleRange.warning && !groups.length) warnings.push('No sample groups match the sample number filter.');
-  if (state.files.length && siteConfigs.length === 1 && expectedCount && groups.length && groups.length !== expectedCount) warnings.push(`Expected ${expectedCount} sample groups, but ${groups.length} are selected.`);
-  if (groups.some((group) => group.kinds && group.kinds.has('joined') && group.kinds.has('raw'))) warnings.push('Joined FASTQ and raw FASTQ files are mixed in at least one sample group; joined takes precedence.');
-  if (!targetPositions.length && !hasSpacerAnnotation) warnings.push('No target positions are currently defined.');
-  if (!targetPositions.length && hasSpacerAnnotation) warnings.push('No exact target positions are defined; spacer region will be annotated.');
-  if (settings.assayType !== 'prime' && ['intended', 'unwanted'].includes(settings.signalMode)) warnings.push('Heatmap signal is set to a Prime-only mode on a non-Prime assay; switch Heatmap signal to All mutations or Substitutions.');
+  if (state.files.length && siteConfigs.length === 1 && expectedCount && groups.length && groups.length !== expectedCount) warnings.push(`Expected ${expectedCount} samples, found ${groups.length}.`);
+  if (groups.some((group) => group.kinds && group.kinds.has('joined') && group.kinds.has('raw'))) warnings.push('Joined and raw FASTQ files mixed in a sample; joined takes precedence.');
+  if (!targetPositions.length && !hasSpacerAnnotation) warnings.push('No target positions defined.');
+  if (settings.assayType !== 'prime' && ['intended', 'unwanted'].includes(settings.signalMode)) warnings.push('Switch heatmap signal to a non-Prime mode.');
   if (settings.targetWarning) warnings.push(settings.targetWarning);
-  if (hasFiniteReadLimit(settings.readLimit)) warnings.push(`Read limit is active (${formatInt(settings.readLimit)}/sample) — frequencies reflect subset only.`);
-  if (state.files.some((file) => /\.gz$/i.test(file.name)) && !('DecompressionStream' in window)) warnings.push('This browser cannot decompress FASTQ.GZ files.');
+  if (hasFiniteReadLimit(settings.readLimit)) warnings.push(`Read limit active (${formatInt(settings.readLimit)}/sample).`);
+  if (state.files.some((file) => /\.gz$/i.test(file.name)) && !('DecompressionStream' in window)) warnings.push('Browser cannot decompress .gz files.');
 
-  const nameCounts = new Map();
-  state.files.forEach((file) => {
-    const base = baseNameOf(file);
-    nameCounts.set(base, (nameCounts.get(base) || 0) + 1);
-  });
-  const dupBases = Array.from(nameCounts.entries()).filter(([, cnt]) => cnt > 1).map(([base]) => base);
-  if (dupBases.length) {
-    warnings.push(`Duplicate filename(s) across folders may merge or collide: ${dupBases.slice(0, 3).join(', ')}${dupBases.length > 3 ? ` (+${dupBases.length - 3} more)` : ''}.`);
-  }
+  const statusReady = reference.length >= 20 && groups.length > 0 && (targetPositions.length || hasSpacerAnnotation) && !settings.targetWarning && !sampleRange.warning && !warnings.some((item) => item.startsWith('Site manifest'));
+  els.preflightDot.className = `status-dot ${statusReady ? 'good' : 'warn'}`;
+  els.preflightStatusLabel.textContent = statusReady ? t('preflightReady') : t('preflightReview');
+  const timingSuffix = state.lastRunSec ? ` · ${t('doneIn', state.lastRunSec)}` : '';
+  els.preflightShortText.textContent = statusReady
+    ? `${t('samplesCount', formatInt(groups.length))} · ${formatInt(reference.length)} bp${siteConfigs.length > 1 ? ` · ${t('sitesCount', siteConfigs.length)}` : ''}${timingSuffix}`
+    : (warnings[0] || t('preflightEmpty'));
 
-  const statusReady = reference.length >= 20 && groups.length && (targetPositions.length || hasSpacerAnnotation) && !settings.targetWarning && !sampleRange.warning && !warnings.some((item) => item.startsWith('Site manifest'));
-  els.preflightBadge.textContent = statusReady ? 'ready' : 'review';
-  els.preflightBadge.className = `badge ${statusReady ? 'good' : 'warn'}`;
   const sampleText = groups.length
-    ? groups.slice(0, 5).map((group) => `${group.sample} (${Array.from(group.roles).join('+')})`).join('; ') + (groups.length > 5 ? `; +${groups.length - 5} more` : '')
+    ? groups.slice(0, 5).map((group) => `${group.sample} (${Array.from(group.roles).join('+')})`).join(', ') + (groups.length > 5 ? `, +${groups.length - 5} more` : '')
     : 'none';
 
   els.preflightBody.innerHTML = `
-    <div class="preflight-grid">
-      <div class="preflight-row"><span>Reference / Sites</span><strong>${formatInt(reference.length)} bp · ${formatInt(siteConfigs.length)} site(s)${siteConfigs.length > 1 ? ` · routing: ${escapeHtml(els.routingMode?.value || 'auto')}` : ''}</strong></div>
-      <div class="preflight-row"><span>Samples (${groups.length})</span><strong>${escapeHtml(sampleText)}</strong></div>
-      <div class="preflight-row"><span>Assay inference</span><strong>${escapeHtml(settings.targetSource)}</strong></div>
-      <div class="preflight-row"><span>Targets</span><strong>${escapeHtml(formatTargetSet(settings.targets) || 'none')}</strong></div>
-      <div class="preflight-row"><span>QC &amp; Alignment</span><strong>meanQ≥${settings.minQ}, trimQ≥${settings.trimQ || 'off'}, baseQ≥${settings.minBaseQ || 'off'}, id≥${formatPct(settings.minIdentity * 100, 0)}%, cov≥${formatPct(settings.minCoverage * 100, 0)}%, ${formatReadLimit(settings.readLimit)}</strong></div>
-      ${skippedGroups.length ? `<div class="preflight-row"><span>Filtered out</span><strong>${skippedGroups.length} sample(s) excluded by range</strong></div>` : ''}
+    <div class="preflight-rows">
+      <div class="preflight-item"><span>Reference / Sites</span><strong>${formatInt(reference.length)} bp · ${formatInt(siteConfigs.length)} site(s)</strong></div>
+      <div class="preflight-item"><span>Samples (${groups.length})</span><strong>${escapeHtml(sampleText)}</strong></div>
+      <div class="preflight-item"><span>Assay</span><strong>${escapeHtml(settings.targetSource)}</strong></div>
+      <div class="preflight-item"><span>Targets</span><strong>${escapeHtml(formatTargetSet(settings.targets) || 'none')}</strong></div>
+      <div class="preflight-item"><span>QC &amp; Align</span><strong>Q>=${settings.minQ}, id>=${formatPct(settings.minIdentity * 100, 0)}%, cov>=${formatPct(settings.minCoverage * 100, 0)}%, ${formatReadLimit(settings.readLimit)}</strong></div>
+      ${skippedGroups.length ? `<div class="preflight-item"><span>Excluded by range</span><strong>${skippedGroups.length} sample(s)</strong></div>` : ''}
     </div>
     ${warnings.length ? `<ul class="warning-list">${warnings.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : ''}
   `;
+
   const primePreviewEl = $('primePreview');
   if (primePreviewEl && els.assayType.value === 'prime') {
     const d = settings.assayDetails || {};
@@ -869,9 +1028,9 @@ function renderPreflight() {
       const alignedEdRef = primaryRun ? (primaryRun.settings._alignedEditedRef ?? '') : null;
       const curEdRef = settings.primeModel?.editedRef || '';
       const needsRerun = alignedEdRef != null && curEdRef !== alignedEdRef && (Math.abs(curEdRef.length - reference.length) >= 6 || (settings.primeModel?.intendedEdits?.length || 0) >= 4);
-      primePreviewEl.textContent = `${d.previewText}${dualTag}${needsRerun ? ' (Re-run analysis to re-align with updated edited sequence)' : ''}`;
+      primePreviewEl.textContent = `${d.previewText}${dualTag}${needsRerun ? ' (Re-run to re-align with updated edited sequence)' : ''}`;
     } else {
-      primePreviewEl.textContent = 'Paste intended edited amplicon or enter edits (e.g. 52insATG, del61-63).';
+      primePreviewEl.textContent = t('primeEditedPh');
     }
   }
 
@@ -885,7 +1044,9 @@ async function importSettingCsvFile(file) {
     els.runName.value = file.name.replace(/\.csv$/i, '').replace(/[_-]+setting$/i, '') || 'Amplicon analysis run';
     if (parsed.site) els.siteName.value = parsed.site;
     els.referenceSeq.value = parsed.reference;
-    els.assayType.value = parsed.assayType || 'custom';
+    setAssayTypeUi(parsed.assayType || 'custom', { skipRender: true });
+    const parsedExp = parseExpectedEdit(parsed.expectedEdit);
+    els.expectedEdit.value = parsedExp ? parsedExp.label : '';
     if (parsed.signalMode) els.signalMode.value = parsed.signalMode;
     else if (parsed.assayType === 'prime') els.signalMode.value = 'intended';
     syncSignalModeOptions(els.assayType.value);
@@ -893,12 +1054,13 @@ async function importSettingCsvFile(file) {
     applyImportedAssayValues(parsed.assayType, parsed.assayValues || {});
     els.targets.value = parsed.targets;
     els.targets.dataset.manualOverride = (parsed.sites?.[0]?.hasManualTargets || parsed.sites?.[0]?.targetSource?.includes('manual')) ? '1' : '';
+    syncAssayChrome();
     state.importedExtraSites = (parsed.sites || []).slice(1);
     els.siteManifest.value = parsed.siteManifest || '';
-    els.expectedEdit.value = (parsed.expectedEdit && parseExpectedEdit(parsed.expectedEdit)) ? parsed.expectedEdit : '';
     els.expectedSampleCount.value = parsed.expectedSampleCount ? String(parsed.expectedSampleCount) : '';
     const expectedCount = expectedSampleCount();
     if (state.importedExtraSites.length) {
+      if (els.multiSiteAccordion) els.multiSiteAccordion.open = true;
       const hasPerSiteRanges = state.importedExtraSites.some((s) => s.sampleStart != null || s.sampleEnd != null) || parsed.firstSample != null || parsed.lastSample != null;
       els.routingMode.value = hasPerSiteRanges ? 'range' : 'auto';
       state.importedPrimaryRange = hasPerSiteRanges
@@ -922,15 +1084,14 @@ async function importSettingCsvFile(file) {
       state.selectedSample = '';
       state.selectedSiteId = '';
     }
-    addLog(`Imported ${parsed.format || 'setting'} CSV: ${parsed.sites?.length || 1} site(s), primary ${parsed.reference.length} bp, targets ${parsed.targets || 'none'}.`, 'ok');
-    if (parsed.preferredInput) addLog(`Setting CSV preferred input hint: ${parsed.preferredInput} FASTQ.`, 'info');
+    addLog(`Imported ${parsed.format || 'setting'} CSV: ${parsed.sites?.length || 1} site(s), ${parsed.reference.length} bp.`, 'ok');
     (parsed.warnings || []).forEach((warning) => addLog(warning, 'warn'));
+    updateAdvSummaryMeta();
     renderPreflight();
     renderSummary();
-    renderGuardrails();
+    renderDiagnostics();
     renderFigure();
     renderTab();
-    setStep('setup', []);
     scheduleAutosave();
   } catch (error) {
     addLog(error.message || String(error), 'bad');
@@ -940,10 +1101,6 @@ async function importSettingCsvFile(file) {
 // ---------------------------------------------------------------------------
 // Execution Engine (Web Worker + Safe In-Thread Fallback)
 // ---------------------------------------------------------------------------
-
-function openBrowserStreamFallback(file) {
-  return openBrowserFastqStream(file);
-}
 
 function serializeSiteConfigsForWorker(siteConfigs) {
   return siteConfigs.map((sc) => ({
@@ -1015,19 +1172,8 @@ function runWorkerPipeline(fileGroups, allFileNames, siteConfigs, routingMode) {
       state.activeWorker = null;
     };
 
-    const settleResolve = (value) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(value);
-    };
-
-    const settleReject = (errorObj) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(errorObj);
-    };
+    const settleResolve = (value) => { if (settled) return; settled = true; cleanup(); resolve(value); };
+    const settleReject = (err) => { if (settled) return; settled = true; cleanup(); reject(err); };
 
     try {
       worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
@@ -1044,13 +1190,9 @@ function runWorkerPipeline(fileGroups, allFileNames, siteConfigs, routingMode) {
         addLog(msg.message, msg.level || 'info');
       } else if (msg.type === 'progress') {
         const statsParts = [];
-        if (msg.readsPerSec && Number.isFinite(msg.readsPerSec)) {
-          statsParts.push(`${formatInt(msg.readsPerSec)} reads/s`);
-        }
-        if (msg.etaSec != null && Number.isFinite(msg.etaSec)) {
-          statsParts.push(`ETA ~${Math.max(1, Math.round(msg.etaSec))}s`);
-        }
-        setProgress(msg.percent || 0, msg.message || '', statsParts.join(' · '));
+        if (msg.readsPerSec && Number.isFinite(msg.readsPerSec)) statsParts.push(`${formatInt(msg.readsPerSec)} reads/s`);
+        if (msg.etaSec != null && Number.isFinite(msg.etaSec)) statsParts.push(`ETA ~${Math.max(1, Math.round(msg.etaSec))}s`);
+        setProgress(msg.percent || 0, msg.message || '', statsParts.join(' · '), true);
       } else if (msg.type === 'done') {
         settleResolve(rehydrateSiteResults(msg.siteResults || []));
       } else if (msg.type === 'error') {
@@ -1066,11 +1208,7 @@ function runWorkerPipeline(fileGroups, allFileNames, siteConfigs, routingMode) {
 
     worker.postMessage({
       type: 'run',
-      fileGroups: fileGroups.map((g) => ({
-        sample: g.sample,
-        files: g.files,
-        roles: Array.from(g.roles || [])
-      })),
+      fileGroups: fileGroups.map((g) => ({ sample: g.sample, files: g.files, roles: Array.from(g.roles || []) })),
       allFileNames,
       siteConfigs: serializeSiteConfigsForWorker(siteConfigs),
       routingMode
@@ -1097,17 +1235,12 @@ async function runFallbackPipeline(fileGroups, allFileNames, siteConfigs, routin
       if (state.cancelRequested) throw new Error('Analysis was canceled.');
       const group = fileGroups[gIdx];
       const basePct = (gIdx / Math.max(1, fileGroups.length)) * 95;
-      setProgress(2 + basePct, `${group.sample}: reading...`);
-      addLog(`${group.sample}: streaming ${group.files.length} file(s).`, 'info');
+      setProgress(2 + basePct, `${group.sample}: reading...`, '', true);
       const parsedGroup = await parseFileGroupWithStreamOpener(
-        group,
-        allFileNames,
-        primarySettings,
-        openBrowserStreamFallback,
-        null,
+        group, allFileNames, primarySettings, openBrowserFastqStream, null,
         { yieldFn, isCancelled: () => state.cancelRequested }
       );
-      if (parsedGroup.pairStats.joinedPairs) addLog(`${group.sample}: joined ${formatInt(parsedGroup.pairStats.joinedPairs)} paired-end read(s).`, 'ok');
+      if (parsedGroup.pairStats.joinedPairs) addLog(`${group.sample}: joined ${formatInt(parsedGroup.pairStats.joinedPairs)} pairs.`, 'ok');
       parsedGroup.warnings.forEach((w) => addLog(`${group.sample}: ${w}.`, 'warn'));
 
       let assigned = siteConfigs;
@@ -1128,19 +1261,15 @@ async function runFallbackPipeline(fileGroups, allFileNames, siteConfigs, routin
         if (state.cancelRequested) throw new Error('Analysis was canceled.');
         const sc = assigned[sIdx];
         const sampleRes = await analyzeSample(
-          group,
-          parsedGroup,
-          sc.reference,
-          sc.settings,
-          (fraction) => setProgress(2 + basePct + (sIdx + fraction) * siteSpan, `${sc.siteName} / ${group.sample}: ${Math.round(fraction * 100)}%`),
+          group, parsedGroup, sc.reference, sc.settings,
+          (fraction) => setProgress(2 + basePct + (sIdx + fraction) * siteSpan, `${sc.siteName} / ${group.sample}: ${Math.round(fraction * 100)}%`, '', true),
           { refIndex: refIndexBySite.get(sc.siteId), yieldFn, isCancelled: () => state.cancelRequested }
         );
         samplesBySite.get(sc.siteId).push(sampleRes);
-        addLog(`${sc.siteName} / ${group.sample}: ${formatInt(sampleRes.qc.alignedReads)} aligned, max ${formatPct(sampleRes.maxPercent, 1)}%`, sampleRes.warnings.length ? 'warn' : 'ok');
       }
       await yieldFn();
     }
-    return siteConfigs.map((sc) => buildSiteResult(samplesBySite.get(sc.siteId), sc, { includeAlleleRows: false }));
+    return siteConfigs.map((sc) => buildSiteResult(samplesBySite.get(sc.siteId), sc, undefined, { includeAlleleRows: false }));
   } finally {
     releaseDpBuffers();
   }
@@ -1150,13 +1279,13 @@ async function runAnalysis() {
   if (state.processing) return;
   const reference = normalizeSeq(els.referenceSeq.value);
   if (reference.length < 20) {
-    addLog('Reference amplicon sequence is too short. Enter at least 20 bases.', 'bad');
-    setStep('setup', []);
+    addLog('Reference amplicon sequence is shorter than 20 bp.', 'bad');
+    setDrawerOpen(true);
     return;
   }
   if (!state.files.length) {
-    addLog('No FASTQ files are available. Add files or load example data first.', 'warn');
-    setStep('files', ['setup']);
+    addLog('Add FASTQ files or select an example dataset first.', 'warn');
+    setDrawerOpen(true);
     return;
   }
 
@@ -1165,7 +1294,7 @@ async function runAnalysis() {
     siteConfigs = getSiteConfigs(reference);
   } catch (error) {
     addLog(error.message || String(error), 'bad');
-    setStep('setup', []);
+    setDrawerOpen(true);
     return;
   }
 
@@ -1173,42 +1302,54 @@ async function runAnalysis() {
   const sampleRange = getSampleNumberRange();
   if (sampleRange.warning) {
     addLog(sampleRange.warning, 'bad');
-    setStep('files', ['setup']);
+    setDrawerOpen(true);
     return;
   }
   const pairOpt = { autoPair: primarySettings.autoPair };
   const fileGroups = groupFiles(state.files, sampleRange, pairOpt);
-  const skippedGroups = skippedGroupsForRange(state.files, sampleRange, pairOpt);
   if (!fileGroups.length) {
     addLog('No sample groups match the sample number filter.', 'warn');
-    setStep('files', ['setup']);
+    setDrawerOpen(true);
     return;
   }
 
+  const prevSampleIds = new Set((state.results?.sites || []).flatMap((s) => (s.samples || []).map((sm) => sm.sample)));
   state.processing = true;
   state.cancelRequested = false;
   state.results = null;
   state.inspectedCell = null;
-  state.labels.clear();
+  // Preserve custom labels across re-runs for matching sample IDs; clear stale filters when sample set changes
+  const incomingSampleIds = new Set(fileGroups.map((g) => g.sample));
+  let sampleSetChanged = prevSampleIds.size > 0 && (
+    prevSampleIds.size !== incomingSampleIds.size ||
+    Array.from(prevSampleIds).some((id) => !incomingSampleIds.has(id))
+  );
+  for (const key of Array.from(state.labels.keys())) {
+    if (!incomingSampleIds.has(key)) {
+      state.labels.delete(key);
+      sampleSetChanged = true;
+    }
+  }
+  if (sampleSetChanged) {
+    state.searchQuery = '';
+    state.hideLowDepth = false;
+    state.pinnedControlBySite.clear();
+  }
+  state.lastRunSec = '';
   state.selectedSample = '';
   state.selectedSiteId = siteConfigs[0].siteId;
-  state.controlSampleBySite.clear();
   state.sortByMax = false;
   state.overviewSort = { key: 'sample', direction: 'asc' };
-  state.figureView = { scale: 1, fit: false, dragging: false, dragX: 0, dragY: 0, scrollLeft: 0, scrollTop: 0 };
-  $('runBtn').disabled = true;
-  $('cancelBtn').disabled = false;
-  setRunBadge('running', 'info');
-  setStep('process', ['setup', 'files']);
-  setProgress(2, 'Initializing Web Worker...');
-  addLog(`Starting Amplicon Analyzer v${ENGINE_VERSION} for ${fileGroups.length} sample(s) across ${siteConfigs.length} site(s).`, 'info');
-  if (skippedGroups.length) addLog(`Sample range ${sampleRange.label}: ${fileGroups.length} selected, ${skippedGroups.length} skipped.`, 'info');
-  if (primarySettings.targetWarning) addLog(primarySettings.targetWarning, 'warn');
+  state.figureView = { scale: 1, fit: true, dragging: false, dragX: 0, dragY: 0, scrollLeft: 0, scrollTop: 0 };
 
-  renderSummary();
-  renderGuardrails();
-  renderFigure();
-  renderTab();
+  els.runBtn.disabled = true;
+  els.runBtn.textContent = t('runningBtn');
+  els.cancelBtn.style.display = '';
+  els.cancelBtn.disabled = false;
+  els.topZipBtn.disabled = true;
+  setDrawerOpen(false);
+  setProgress(3, 'Initializing Web Worker...', '', true);
+  addLog(`Running Amplicon Analyzer v${ENGINE_VERSION} (${fileGroups.length} sample(s), ${siteConfigs.length} site(s)).`, 'info');
 
   const allFileNames = state.files.map((f) => baseNameOf(f));
   const routingMode = siteConfigs.length > 1 ? (els.routingMode?.value || 'auto') : 'all';
@@ -1220,7 +1361,7 @@ async function runAnalysis() {
       siteResults = await runWorkerPipeline(fileGroups, allFileNames, siteConfigs, routingMode);
     } catch (workerErr) {
       if (workerErr && workerErr.workerInitFailed) {
-        addLog('Web Worker unavailable in this context; running cleanly on main thread.', 'info');
+        addLog('Web Worker unavailable; falling back to main thread.', 'info');
         siteResults = await runFallbackPipeline(fileGroups, allFileNames, siteConfigs, routingMode);
       } else {
         throw workerErr;
@@ -1241,33 +1382,40 @@ async function runAnalysis() {
     const active = currentSite();
     state.selectedSample = active?.samples[0]?.sample || '';
     syncControlsToActiveSite();
-    setProgress(100, `Analysis complete in ${elapsedSec}s.`);
-    setRunBadge('done', 'good');
-    els.exportBadge.textContent = 'ready';
-    els.exportBadge.className = 'badge good';
-    setStep('results', ['setup', 'files', 'process']);
+
+    // Smart default window crop: center targets (+/-20 bp) on long >80 bp amplicons, Full on short amplicons
+    const hasScopeAnchor = (active?.settings?.targets?.size || 0) > 0 || Boolean(active?.settings?.spacerRegion);
+    setCropModeUi(active && active.reference.length > 80 && hasScopeAnchor ? 'target20' : 'full');
+    state.figureView.fit = true;
+
+    state.lastRunSec = elapsedSec;
+    setProgress(100, '', '', false);
+    els.topZipBtn.disabled = false;
     addLog(`Analysis complete in ${elapsedSec}s.`, 'ok');
+    renderPreflight();
     renderSummary();
-    renderGuardrails();
+    renderDiagnostics();
     renderFigure();
     renderTab();
+    if (window.innerWidth <= 1080) setMobilePane('results');
   } catch (error) {
     const isCanceled = error?.message === 'Analysis was canceled.';
-    setRunBadge(isCanceled ? 'canceled' : 'error', isCanceled ? 'warn' : 'bad');
-    setProgress(0, error?.message || (isCanceled ? 'Analysis was canceled.' : 'Analysis failed.'));
+    setProgress(0, error?.message || 'Analysis failed.', '', true);
     addLog(error?.message || String(error), isCanceled ? 'warn' : 'bad');
-    setStep('process', ['setup', 'files']);
+    setDrawerOpen(true);
   } finally {
     state.processing = false;
     state.cancelRequested = false;
     state.activeWorker = null;
-    $('runBtn').disabled = false;
-    $('cancelBtn').disabled = true;
+    els.runBtn.disabled = false;
+    els.runBtn.textContent = t('runBtn');
+    els.cancelBtn.style.display = 'none';
+    els.cancelBtn.disabled = true;
   }
 }
 
 // ---------------------------------------------------------------------------
-// Live Re-Scoring & UI Rendering (Summary, Guardrails, Figure, Tabs)
+// Live Re-Scoring & Workspace Rendering
 // ---------------------------------------------------------------------------
 
 function applyLiveTargetUpdate() {
@@ -1288,6 +1436,7 @@ function applyLiveTargetUpdate() {
       primary.settings.targetSource = next.targetSource;
       primary.settings.targetWarning = next.targetWarning;
       primary.settings.minDepth = next.minDepth;
+      primary.settings.expectedEdit = next.expectedEdit;
       primary.settings.assayDetails = next.assayDetails;
       primary.settings.spacerRegion = next.spacerRegion;
       primary.settings.primeModel = next.primeModel;
@@ -1297,7 +1446,7 @@ function applyLiveTargetUpdate() {
     }
     renderPreflight();
     renderSummary();
-    renderGuardrails();
+    renderDiagnostics();
     renderFigure();
     renderTab();
   } else {
@@ -1309,10 +1458,7 @@ function applyLiveTargetUpdate() {
 function onLiveTargetUpdate() {
   renderPreflight();
   clearTimeout(liveTargetTimer);
-  if (!state.results) {
-    scheduleAutosave();
-    return;
-  }
+  if (!state.results) { scheduleAutosave(); return; }
   liveTargetTimer = setTimeout(applyLiveTargetUpdate, 100);
 }
 
@@ -1340,27 +1486,30 @@ function syncControlSelect() {
   if (!els.controlSelect) return;
   const site = currentSite();
   if (!site || !site.samples || !site.samples.length) {
-    els.controlSelect.innerHTML = '<option value="">Bg: Raw</option>';
+    els.controlSelect.innerHTML = `<option value="">${escapeHtml(t('bgRaw'))}</option>`;
     els.controlSelect.value = '';
     els.controlSelect.disabled = true;
+    if (els.bgVisualStrip) els.bgVisualStrip.classList.remove('show');
     return;
   }
   const activeCtrl = currentControlSample(site);
   els.controlSelect.disabled = false;
+  const bgPrefix = state.lang === 'ko' ? '배경: -' : 'Bg: -';
   els.controlSelect.innerHTML = [
-    '<option value="">Bg: Raw</option>',
-    ...site.samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${s.sample === activeCtrl ? 'selected' : ''}>Bg: -${escapeHtml(labelFor(s.sample))}</option>`)
+    `<option value="">${escapeHtml(t('bgRaw'))}</option>`,
+    ...site.samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${s.sample === activeCtrl ? 'selected' : ''}>${escapeHtml(bgPrefix)}${escapeHtml(labelFor(s.sample))}</option>`)
   ].join('');
   els.controlSelect.value = activeCtrl;
+  if (els.bgVisualStrip) els.bgVisualStrip.classList.toggle('show', Boolean(activeCtrl));
 }
 
 function syncControlsToActiveSite() {
   const site = currentSite();
   if (site) {
+    els.expectedEdit.value = site.settings.expectedEdit?.label || '';
     syncSignalModeOptions(site.settings.assayType);
     els.signalMode.value = site.settings.signalMode || 'all';
     syncSignalModeOptions(site.settings.assayType);
-    els.expectedEdit.value = site.settings.expectedEdit?.label || '';
   }
   syncControlSelect();
 }
@@ -1369,12 +1518,10 @@ function syncSiteSelect() {
   if (!els.siteSelect) return;
   const run = state.results;
   if (!run || !run.sites || run.sites.length <= 1) {
-    if (els.sitePicker) els.sitePicker.style.display = 'none';
     els.siteSelect.style.display = 'none';
     els.siteSelect.innerHTML = '';
     return;
   }
-  if (els.sitePicker) els.sitePicker.style.display = '';
   els.siteSelect.style.display = '';
   els.siteSelect.innerHTML = run.sites.map((site) => `<option value="${escapeHtml(site.siteId)}" ${site.siteId === currentSite().siteId ? 'selected' : ''}>${escapeHtml(site.siteName)}</option>`).join('');
 }
@@ -1382,105 +1529,158 @@ function syncSiteSelect() {
 function renderSummary() {
   const run = state.results;
   syncSiteSelect();
-  if (!run) {
-    const pairOpt = { autoPair: els.autoPair ? els.autoPair.checked : true };
-    $('metricSamples').textContent = state.files.length ? String(groupFiles(state.files, getSampleNumberRange(), pairOpt).length) : '0';
-    $('metricSamplesHint').textContent = 'FASTQ sample groups';
-    $('metricPassed').textContent = '0';
-    $('metricDepth').textContent = '0';
-    $('metricMax').textContent = '0.0';
-    $('metricWarn').textContent = '0';
-    return;
-  }
+  const hasResults = Boolean(run);
+  if (els.welcomeStage) els.welcomeStage.style.display = hasResults ? 'none' : 'grid';
+  if (els.resultsContainer) els.resultsContainer.style.display = hasResults ? 'grid' : 'none';
+  if (els.topZipBtn) els.topZipBtn.disabled = !hasResults;
+  if (!run) return;
+
   const site = currentSite();
-  const aligned = site.samples.reduce((sum, sample) => sum + sample.qc.alignedReads, 0);
-  const depths = site.samples.map((sample) => sample.qc.alignedReads).sort((a, b) => a - b);
-  const warnings = site.samples.reduce((sum, sample) => sum + sample.warnings.length, 0);
-  $('metricSamples').textContent = `${formatInt(site.samples.length)} sample${site.samples.length === 1 ? '' : 's'}`;
-  $('metricSamplesHint').textContent = run.sites.length > 1 ? `${formatInt(run.sites.length)} sites in run` : 'selected site';
-  $('metricPassed').textContent = formatInt(aligned);
-  $('metricDepth').textContent = formatInt(depths.length ? depths[Math.floor(depths.length / 2)] : 0);
-  $('metricMax').textContent = formatPct(Math.max(0, ...site.samples.map((sample) => sample.maxPercent)), 1);
-  $('metricWarn').textContent = String(warnings);
+  const minDepth = Number(site.settings.minDepth) || 0;
+  const alignedTotal = site.samples.reduce((sum, s) => sum + s.qc.alignedReads, 0);
+  const depths = site.samples.map((s) => s.qc.alignedReads).sort((a, b) => a - b);
+  const medianDepth = depths.length ? depths[Math.floor(depths.length / 2)] : 0;
+  const passDepth = site.samples.filter((s) => s.qc.alignedReads >= minDepth);
+  const warnings = site.samples.reduce((sum, s) => sum + s.warnings.length, 0);
+  const isPrime = site.samples.some((s) => s.qc.primeSummary);
+  const targets = site.settings.targets || new Set();
+
+  $('metricSamples').textContent = formatInt(site.samples.length);
+  $('metricSamplesHint').textContent = minDepth > 0
+    ? t('kpiPassOf', passDepth.length, site.samples.length, formatInt(minDepth))
+    : (run.sites.length > 1 ? t('sitesCount', run.sites.length) : site.siteName);
+
+  $('metricPassed').textContent = formatInt(alignedTotal);
+  $('metricPassedHint').textContent = t('refBp', formatInt(site.reference.length));
+
+  const lowCut = Math.max(100, minDepth);
+  $('metricDepth').textContent = `${formatInt(medianDepth)}x`;
+  $('metricDepthHint').textContent = medianDepth >= 3000 ? t('depthOk') : (medianDepth >= lowCut ? t('depthCaution') : t('depthLow', formatInt(lowCut)));
+
+  const evalPool = passDepth.length ? passDepth : site.samples;
+  if (isPrime) {
+    $('metricMaxLabel').textContent = t('kpiTopPrime');
+    const topPe = Math.max(0, ...evalPool.map((s) => s.qc.primeSummary?.pureIntendedPct || 0));
+    $('metricMax').textContent = `${formatPct(topPe, 1)}%`;
+    $('metricMaxHint').textContent = passDepth.length ? t('kpiAllDepth', formatInt(minDepth)) : t('kpiNoPassDepth');
+  } else if (targets.size) {
+    $('metricMaxLabel').textContent = t('kpiTopTarget');
+    const topTarget = Math.max(0, ...evalPool.flatMap((s) => s.positionRows.filter((r) => targets.has(r.position)).map((r) => r.percent)));
+    $('metricMax').textContent = `${formatPct(topTarget, 1)}%`;
+    $('metricMaxHint').textContent = passDepth.length ? t('kpiAllDepth', formatInt(minDepth)) : t('kpiNoPassDepth');
+  } else {
+    $('metricMaxLabel').textContent = t('kpiMaxEdit');
+    const topAny = Math.max(0, ...evalPool.map((s) => s.maxPercent));
+    $('metricMax').textContent = `${formatPct(topAny, 1)}%`;
+    $('metricMaxHint').textContent = getSignalLabel(site.settings.signalMode);
+  }
+
+  const warnEl = $('metricWarn');
+  warnEl.textContent = formatInt(warnings);
+  warnEl.classList.toggle('warn', warnings > 0);
+  $('metricWarnHint').textContent = warnings ? t('kpiReviewBelow') : t('kpiAllClear');
 }
 
-function renderGuardrails() {
+function renderDiagnostics() {
   const site = currentSite();
   if (!site || !site.samples.length) {
-    els.guardrailBanner.classList.remove('show');
-    els.guardrailBanner.innerHTML = '';
+    els.diagnosticStack.innerHTML = '';
     return;
   }
   const alerts = [];
+  const minDepth = Number(site.settings.minDepth) || 0;
   const limitedSamples = site.samples.filter((s) => s.qc.readLimitReached);
-  if (limitedSamples.length) {
-    alerts.push(`Read limit was reached in ${limitedSamples.length} sample(s) — reported read depths and rare alleles reflect a subset.`);
-  }
-  const lowDepthSamples = site.samples.filter((s) => s.qc.alignedReads < (site.settings.minDepth || 0));
-  if (lowDepthSamples.length) {
-    alerts.push(`${lowDepthSamples.length} sample(s) have aligned depth below ${site.settings.minDepth} reads (shaded gray in heatmap).`);
-  }
+  if (limitedSamples.length) alerts.push(t('qcAlertLimit', limitedSamples.length));
+  const lowDepthSamples = site.samples.filter((s) => s.qc.alignedReads < minDepth);
+  if (lowDepthSamples.length && minDepth > 0) alerts.push(t('qcAlertLowDepth', lowDepthSamples.length, formatInt(minDepth)));
+  const modDepthSamples = site.samples.filter((s) => s.qc.alignedReads >= Math.max(100, minDepth) && s.qc.alignedReads < 3000);
+  if (modDepthSamples.length) alerts.push(t('qcAlertModDepth', modDepthSamples.length, formatInt(Math.max(100, minDepth))));
   const highDropSamples = site.samples.filter((s) => s.qc.passedReads > 0 && (s.qc.lowIdentityReads + (s.qc.lowCoverageReads || 0)) / s.qc.passedReads > 0.10);
   if (highDropSamples.length) {
-    const multiNote = (state.results?.sites?.length || 1) > 1
-      ? ' (normal for multiplexed pools containing co-amplified reads from other loci; verify reference if single-locus)'
-      : ' — verify reference amplicon sequence or adapter trimming';
-    alerts.push(`>10% of QC-passed reads failed identity/coverage in ${highDropSamples.length} sample(s)${multiNote}.`);
+    alerts.push((state.results?.sites?.length || 1) > 1 ? t('qcAlertDropMulti', highDropSamples.length) : t('qcAlertDropSingle', highDropSamples.length));
   }
   const zeroEvalPe = site.samples.filter((s) => s.qc.primeSummary && s.qc.alignedReads > 0 && (s.qc.primeSummary.evaluableReads ?? s.qc.alignedReads) === 0);
   if (zeroEvalPe.length) {
-    alerts.push(`0 evaluable Prime reads in ${zeroEvalPe.length} sample(s) (aligned reads do not span all intended edit loci).`);
+    alerts.push(t('qcAlertZeroPe', zeroEvalPe.length));
   } else {
     const highUncovPe = site.samples.filter((s) => s.qc.primeSummary && (s.qc.primeSummary.uncoveredPct || 0) > 10);
-    if (highUncovPe.length) {
-      alerts.push(`>10% uncovered Prime reads in ${highUncovPe.length} sample(s) — reads end inside intended edit site(s).`);
-    }
+    if (highUncovPe.length) alerts.push(t('qcAlertUncovPe', highUncovPe.length));
   }
   const poorJoinSamples = site.samples.filter((s) => s.qc.pairedReads > 0 && (s.qc.joinedPairs / s.qc.pairedReads) < 0.70);
-  if (poorJoinSamples.length) {
-    alerts.push(`<70% paired-end overlap merge rate in ${poorJoinSamples.length} sample(s) — check amplicon size vs read length.`);
-  }
+  if (poorJoinSamples.length) alerts.push(t('qcAlertJoin', poorJoinSamples.length));
 
-  if (!alerts.length) {
-    els.guardrailBanner.classList.remove('show');
-    els.guardrailBanner.innerHTML = '';
-    return;
+  // Candidate Endogenous SNP Auto-Detection in Prime mode
+  const isPrimary = site.siteId === 'primary' || state.results.sites.length === 1;
+  const snpCandidates = isPrimary ? detectEndogenousSnpCandidates(site) : [];
+
+  let html = '';
+  if (snpCandidates.length) {
+    const desc = snpCandidates.map((c) => `Pos ${c.position} (${c.refBase}>${c.altBase}, ${formatPct(c.maxPct, 1)}%)`).join(', ');
+    const btns = snpCandidates.map((c) => `<button class="btn compact" type="button" data-mask-pos="${c.position}">${escapeHtml(t('snpMaskBtn', c.position))}</button>`).join('');
+    html += `
+      <div class="callout info">
+        <div>
+          <strong>${escapeHtml(t('snpDetectedTitle'))}:</strong> ${escapeHtml(desc)}
+        </div>
+        <div class="callout-actions">${btns}</div>
+      </div>
+    `;
   }
-  els.guardrailBanner.classList.add('show');
-  els.guardrailBanner.innerHTML = `<strong>Reliability &amp; QC Guardrails</strong><ul>${alerts.map((a) => `<li>${escapeHtml(a)}</li>`).join('')}</ul>`;
+  if (alerts.length) {
+    html += `
+      <div class="callout warn">
+        <div>
+          <strong>${escapeHtml(t('qcChecksTitle'))}</strong>
+          <ul>${alerts.map((a) => `<li>${escapeHtml(a)}</li>`).join('')}</ul>
+        </div>
+      </div>
+    `;
+  }
+  els.diagnosticStack.innerHTML = html;
+}
+
+function maskEndogenousPosition(pos) {
+  const ignoreEl = $('primeIgnore');
+  if (!ignoreEl) return;
+  const existing = String(ignoreEl.value || '').split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+  if (!existing.includes(String(pos))) existing.push(String(pos));
+  ignoreEl.value = existing.join(', ');
+  addLog(t('snpMaskedLog', pos), 'ok');
+  applyLiveTargetUpdate();
+}
+
+// ---------------------------------------------------------------------------
+// Mutation Heatmap & Cell Inspector
+// ---------------------------------------------------------------------------
+
+function currentFigureOptions(overrideCrop = null) {
+  const site = currentSite();
+  return {
+    labelFor,
+    sortByMax: state.sortByMax,
+    cropMode: overrideCrop || els.cropSelect?.value || 'full',
+    scaleMax: Number(els.scaleSelect?.value ?? 50),
+    controlSample: currentControlSample(site) || undefined,
+    hideLowDepth: state.hideLowDepth
+  };
 }
 
 function renderFigure() {
   syncSiteSelect();
   syncControlSelect();
   const site = currentSite();
-  const activeCtrl = currentControlSample(site);
-  const svg = site ? buildSvgFigure(site, {
-    labelFor,
-    sortByMax: state.sortByMax,
-    cropMode: els.cropSelect?.value || 'full',
-    scaleMax: Number(els.scaleSelect?.value ?? 50),
-    controlSample: activeCtrl || undefined
-  }) : '';
+  if (!site) {
+    els.figureWrap.innerHTML = '';
+    els.cellInspector.classList.remove('show');
+    updateFigureToolbar(false);
+    return;
+  }
 
+  const activeCtrl = currentControlSample(site);
+  const svg = buildSvgFigure(site, currentFigureOptions());
   if (!svg) {
-    const emptyTitle = state.results && site && !site.samples.length
-      ? `No samples were routed to "${escapeHtml(site.siteName)}"`
-      : 'Load FASTQ files to generate the figure';
-    const emptyDesc = state.results && site && !site.samples.length
-      ? 'Select another site in the dropdown above or change the multi-site routing mode and re-run.'
-      : 'Confirm the reference sequence, add FASTQ files, then click Run analysis.';
-    els.figureWrap.innerHTML = `
-      <div class="empty">
-        <strong>${emptyTitle}</strong>
-        <p>${emptyDesc}</p>
-      </div>
-    `;
-    els.figureSubtitle.textContent = state.results ? `${site?.siteName || 'Selected site'} — 0 routed samples.` : 'Add FASTQ files or load example data to generate a figure.';
-    if (!state.results) {
-      els.exportBadge.textContent = 'waiting';
-      els.exportBadge.className = 'badge';
-    }
+    els.figureWrap.innerHTML = `<div class="empty-state"><strong>No samples routed to "${escapeHtml(site.siteName)}"</strong><p>Select another site or adjust multi-site routing.</p></div>`;
+    els.figureSubtitle.textContent = `${site.siteName} · 0 samples`;
     els.cellInspector.classList.remove('show');
     updateFigureToolbar(false);
     return;
@@ -1488,9 +1688,12 @@ function renderFigure() {
 
   els.figureWrap.innerHTML = `<div class="figure-stage"><div class="figure-canvas" id="figureCanvas">${svg}</div></div>`;
   applyFigureView();
-  els.exportBadge.textContent = 'ready';
-  els.exportBadge.className = 'badge good';
-  els.figureSubtitle.textContent = `${site.siteName} - ${getSignalLabel(site.settings.signalMode)} - ${site.samples.length} samples - ${site.reference.length} bp reference - ${site.settings.targetSource}${activeCtrl ? ` - Bg subtracted: ${labelFor(activeCtrl)}` : ''}`;
+  els.heatmapTitle.textContent = `${site.siteName}`;
+  const bgSubPrefix = state.lang === 'ko' ? '배경 -' : 'Bg -';
+  els.figureSubtitle.textContent = `${getSignalLabel(site.settings.signalMode)} · ${t('samplesCount', site.samples.length)} · ${site.reference.length} bp${activeCtrl ? ` · ${bgSubPrefix}${labelFor(activeCtrl)}` : ''}`;
+  if (els.sortBtn) {
+    els.sortBtn.textContent = `${state.sortByMax ? '✓ ' : ''}${t('toggleSortMax')}`;
+  }
   updateFigureToolbar(true);
   renderCellInspector();
 }
@@ -1510,47 +1713,37 @@ function renderCellInspector() {
     return;
   }
   const refCnt = row.refReads != null ? row.refReads : Math.max(0, row.denominator - row.substitutionReads - row.deletionReads);
-  const ci = wilsonCI95(row.displayReads, row.denominator);
+  const hasCov = row.denominator > 0;
+  const ci = hasCov ? wilsonCI95(row.displayReads, row.denominator) : null;
+  const pctDisplay = hasCov ? `${formatPct(row.percent, 2)}%` : 'N/A';
+  const ciDisplay = hasCov ? `95% CI ${formatPct(ci.pctLow, 2)}-${formatPct(ci.pctHigh, 2)}%` : '95% CI N/A';
   const obsBase = (b) => (row.refBase === b ? refCnt : (row[b] || 0));
   const activeCtrl = currentControlSample(site);
   const ctrlSample = activeCtrl ? site.samples.find((s) => s.sample === activeCtrl) : null;
   const ctrlRow = ctrlSample?.positionRows[info.pos - 1] || null;
-  const deltaHtml = ctrlRow
+  const deltaHtml = (ctrlRow && hasCov && ctrlRow.denominator > 0)
     ? (() => {
       const delta = row.percent - ctrlRow.percent;
       return ` · Δ vs ${escapeHtml(labelFor(activeCtrl))}: <strong>${delta >= 0 ? '+' : ''}${formatPct(delta, 2)}%</strong>`;
     })()
     : '';
-  const delPct = row.denominator ? (row.deletionReads / row.denominator) * 100 : 0;
-  const insPct = row.denominator ? (row.insertionReads / row.denominator) * 100 : 0;
+  const delPct = hasCov ? `${formatPct((row.deletionReads / row.denominator) * 100, 2)}%` : 'N/A';
+  const insPct = hasCov ? `${formatPct((row.insertionReads / row.denominator) * 100, 2)}%` : 'N/A';
   els.cellInspector.classList.add('show');
   els.cellInspector.innerHTML = `
     <div>
       <strong>${escapeHtml(labelFor(sample.sample))}</strong> · Pos <strong>${row.position}</strong> (${escapeHtml(row.refBase)}) ·
-      Signal (${escapeHtml(getSignalLabel(site.settings.signalMode))}): <strong>${formatPct(row.percent, 2)}%</strong> (${formatInt(row.displayReads)}/${formatInt(row.denominator)}, 95% CI: [${formatPct(ci.pctLow, 2)}–${formatPct(ci.pctHigh, 2)}%])${deltaHtml} ·
-      Base calls: A:${formatInt(obsBase('A'))} C:${formatInt(obsBase('C'))} G:${formatInt(obsBase('G'))} T:${formatInt(obsBase('T'))}${row.N ? ` N:${formatInt(row.N)}` : ''} · Del: <strong>${formatPct(delPct, 2)}%</strong> (${formatInt(row.deletionReads)}) · Ins: <strong>${formatPct(insPct, 2)}%</strong> (${formatInt(row.insertionReads)})
+      <strong>${pctDisplay}</strong> (${formatInt(row.displayReads)}/${formatInt(row.denominator)}, ${ciDisplay})${deltaHtml} ·
+      A:${formatInt(obsBase('A'))} C:${formatInt(obsBase('C'))} G:${formatInt(obsBase('G'))} T:${formatInt(obsBase('T'))}${row.N ? ` N:${formatInt(row.N)}` : ''} ·
+      Del ${delPct} (${formatInt(row.deletionReads)}) · Ins ${insPct} (${formatInt(row.insertionReads)})
     </div>
-    <div class="btns">
-      <button class="btn sm" id="inspectAlleleBtn" type="button">Inspect alleles</button>
-      <button class="btn sm" id="inspectChartsBtn" type="button">View charts</button>
+    <div class="filter-group">
+      <button class="btn compact" id="inspectAlleleBtn" type="button">${escapeHtml(t('tabAlleles'))}</button>
+      <button class="btn compact" id="inspectChartsBtn" type="button">${escapeHtml(t('tabCharts'))}</button>
     </div>
   `;
-  const jumpAllele = $('inspectAlleleBtn');
-  if (jumpAllele) {
-    jumpAllele.onclick = () => {
-      state.selectedSample = sample.sample;
-      state.activeTab = 'alleles';
-      renderTab();
-    };
-  }
-  const jumpCharts = $('inspectChartsBtn');
-  if (jumpCharts) {
-    jumpCharts.onclick = () => {
-      state.selectedSample = sample.sample;
-      state.activeTab = 'charts';
-      renderTab();
-    };
-  }
+  $('inspectAlleleBtn').onclick = () => { state.selectedSample = sample.sample; state.activeTab = 'alleles'; renderTab(); };
+  $('inspectChartsBtn').onclick = () => { state.selectedSample = sample.sample; state.activeTab = 'charts'; renderTab(); };
 }
 
 function currentFigureSize() {
@@ -1559,17 +1752,17 @@ function currentFigureSize() {
   return { width: Number(svg.getAttribute('width')) || 0, height: Number(svg.getAttribute('height')) || 0 };
 }
 
-function clampFigureScale(value) {
-  return Math.max(0.15, Math.min(6, Number(value) || 1));
-}
+function clampFigureScale(value) { return Math.max(0.15, Math.min(6, Number(value) || 1)); }
 
 function applyFigureView(options = {}) {
   const canvas = els.figureWrap.querySelector('.figure-canvas');
   const size = currentFigureSize();
   if (!canvas || !size.width || !size.height) return;
   if (state.figureView.fit) {
-    const available = Math.max(260, els.figureWrap.clientWidth - 28);
-    state.figureView.scale = clampFigureScale(available / size.width);
+    const available = Math.max(260, els.figureWrap.clientWidth - 36);
+    const rawScale = available / size.width;
+    const minReadable = window.innerWidth < 640 ? 0.65 : 0.15;
+    state.figureView.scale = clampFigureScale(Math.max(minReadable, Math.min(1.15, rawScale)));
   } else {
     state.figureView.scale = clampFigureScale(state.figureView.scale);
   }
@@ -1584,8 +1777,8 @@ function applyFigureView(options = {}) {
 
 function updateFigureToolbar(hasFigure = !!state.results) {
   const disabled = !hasFigure;
-  [els.zoomOutBtn, els.zoomInBtn, els.zoomFitBtn, els.zoomResetBtn, els.visiblePngBtn, els.visiblePngSideBtn].forEach((button) => {
-    if (button) button.disabled = disabled;
+  [els.zoomOutBtn, els.zoomInBtn, els.zoomFitBtn, els.zoomResetBtn, els.visiblePngBtn].forEach((b) => {
+    if (b) b.disabled = disabled;
   });
   if (els.zoomLabel) els.zoomLabel.textContent = disabled ? '--' : `${Math.round(state.figureView.scale * 100)}%`;
 }
@@ -1607,7 +1800,7 @@ function setFigureScale(nextScale, anchorEvent) {
 }
 
 // ---------------------------------------------------------------------------
-// Tabs (Overview, QC, Processed table, Allele spectrum, Charts, Samples, Export)
+// Tabs (Overview, QC, Positions, Alleles, Charts, Samples, Export)
 // ---------------------------------------------------------------------------
 
 function copyTsv(header, rows, buttonEl) {
@@ -1616,24 +1809,54 @@ function copyTsv(header, rows, buttonEl) {
     : sanitizeSpreadsheetFormula(String(v).replace(/[\t\r\n]+/g, ' '));
   const tsv = [header.map(safeCell).join('\t'), ...rows.map((r) => r.map(safeCell).join('\t'))].join('\n');
   navigator.clipboard?.writeText(tsv).then(() => {
-    const old = buttonEl?.textContent;
     if (buttonEl) {
-      buttonEl.textContent = 'Copied!';
-      setTimeout(() => { buttonEl.textContent = old; }, 1200);
+      const labelNode = buttonEl.querySelector('strong') || buttonEl;
+      if (!labelNode.dataset.origLabel) labelNode.dataset.origLabel = labelNode.textContent;
+      clearTimeout(labelNode._copyTimer);
+      labelNode.textContent = t('copied');
+      labelNode._copyTimer = setTimeout(() => {
+        labelNode.textContent = labelNode.dataset.origLabel;
+        delete labelNode.dataset.origLabel;
+      }, 1200);
     }
-    addLog('Table copied as TSV (ready to paste into Excel / Prism).', 'ok');
+    addLog('Copied TSV to clipboard (ready for Excel / GraphPad Prism).', 'ok');
   }).catch(() => addLog('Clipboard copy failed.', 'warn'));
 }
 
+function depthStatusPill(aligned, minDepth) {
+  const lowCut = Math.max(100, Number(minDepth) || 0);
+  if (aligned < lowCut) return `<span class="status-pill bad">${escapeHtml(t('depthLow', formatInt(lowCut)))}</span>`;
+  if (aligned < 3000) return `<span class="status-pill warn">${escapeHtml(t('depthCaution'))}</span>`;
+  return `<span class="status-pill good">${escapeHtml(t('depthOk'))}</span>`;
+}
+
+function filterAndOrderSamples(site, samplesList) {
+  const q = String(state.searchQuery || '').trim().toLowerCase();
+  const minDepth = Number(site.settings.minDepth) || 0;
+  const pinned = state.pinnedControlBySite.get(site.siteId) || '';
+  let list = samplesList.filter((s) => {
+    if (state.hideLowDepth && minDepth > 0 && (s.qc?.alignedReads || 0) < minDepth && s.sample !== pinned) return false;
+    if (q) {
+      const hay = `${s.sample} ${labelFor(s.sample)}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  if (pinned && list.some((s) => s.sample === pinned)) {
+    const pinRow = list.find((s) => s.sample === pinned);
+    list = [pinRow, ...list.filter((s) => s.sample !== pinned)];
+  }
+  return list;
+}
+
 function renderTab() {
-  document.querySelectorAll('.tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === state.activeTab));
+  document.querySelectorAll('.tab-btn').forEach((tab) => {
+    const active = tab.dataset.tab === state.activeTab;
+    tab.classList.toggle('active', active);
+    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
   if (!state.results) {
-    els.tabBody.innerHTML = `
-      <div class="empty">
-        <strong>No results yet</strong>
-        <p>Load example data or add FASTQ files, then run the analysis.</p>
-      </div>
-    `;
+    els.tabBody.innerHTML = '';
     return;
   }
   if (state.activeTab === 'overview') renderOverviewTab();
@@ -1660,315 +1883,416 @@ function overviewSortValue(sample, key) {
 function getOverviewSortedSamples(site) {
   const sort = state.overviewSort || { key: 'sample', direction: 'asc' };
   const direction = sort.direction === 'desc' ? -1 : 1;
-  return site.samples.slice().sort((a, b) => {
+  const sorted = site.samples.slice().sort((a, b) => {
     const av = overviewSortValue(a, sort.key);
     const bv = overviewSortValue(b, sort.key);
     if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * direction;
     return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' }) * direction;
   });
+  return filterAndOrderSamples(site, sorted);
 }
 
-function overviewTh(key, label) {
+function overviewTh(key, label, isNum = false) {
   const active = state.overviewSort && state.overviewSort.key === key;
   const icon = active ? (state.overviewSort.direction === 'asc' ? '▲' : '▼') : '';
-  return `<th><button class="sort-head" data-overview-sort="${escapeHtml(key)}" type="button">${escapeHtml(label)}<span>${escapeHtml(icon)}</span></button></th>`;
+  return `<th class="${isNum ? 'num' : ''}"><button class="sort-head" data-overview-sort="${escapeHtml(key)}" type="button">${escapeHtml(label)}<span>${escapeHtml(icon)}</span></button></th>`;
 }
 
 function renderOverviewTab() {
+  const site = currentSite();
+  const minDepth = Number(site.settings.minDepth) || 0;
+  const pinned = state.pinnedControlBySite.get(site.siteId) || '';
+  const pinOptions = [
+    `<option value="">${escapeHtml(t('pinNone'))}</option>`,
+    ...site.samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${s.sample === pinned ? 'selected' : ''}>${escapeHtml(labelFor(s.sample))}</option>`)
+  ].join('');
+  const hideDisabled = minDepth <= 0 ? 'disabled' : '';
+  const hideChecked = minDepth > 0 && state.hideLowDepth ? 'checked' : '';
+
+  els.tabBody.innerHTML = `
+    <div class="filter-bar">
+      <div class="filter-group">
+        <input id="overviewSearch" class="search-input" type="search" aria-label="${escapeHtml(t('searchSamplesPh'))}" value="${escapeHtml(state.searchQuery)}" placeholder="${escapeHtml(t('searchSamplesPh'))}">
+        <label class="check-row"><input id="hideLowDepthCheck" type="checkbox" ${hideChecked} ${hideDisabled}><span>${escapeHtml(t('hideLowDepth', formatInt(minDepth || 100)))}</span></label>
+        <label class="filter-group" style="gap:6px;font-size:13px;color:var(--ink-secondary)">
+          <span>${escapeHtml(t('pinControlLabel'))}</span>
+          <select id="pinControlSelect" class="ctrl-select" aria-label="${escapeHtml(t('pinControlLabel'))}">${pinOptions}</select>
+        </label>
+      </div>
+      <button class="btn compact primary" id="copyTargetMatrixBtn" type="button">${escapeHtml(t('copyTargetMatrix'))}</button>
+    </div>
+    <div id="overviewTables" style="display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0"></div>
+  `;
+
+  // Update ONLY #overviewTables on typing so Hangul/CJK IME composition & focus are never disrupted!
+  $('overviewSearch').oninput = (e) => {
+    state.searchQuery = e.target.value;
+    renderOverviewTables();
+  };
+  $('hideLowDepthCheck').onchange = (e) => {
+    state.hideLowDepth = e.target.checked;
+    renderFigure();
+    renderOverviewTables();
+  };
+  $('pinControlSelect').onchange = (e) => {
+    if (e.target.value) state.pinnedControlBySite.set(site.siteId, e.target.value);
+    else state.pinnedControlBySite.delete(site.siteId);
+    renderOverviewTables();
+  };
+  $('copyTargetMatrixBtn').onclick = () => {
+    const mat = buildTargetMatrixData(site, labelFor, {
+      minDepth,
+      hideLowDepth: minDepth > 0 && state.hideLowDepth,
+      useExpected: Boolean(site.settings.expectedEdit && site.settings.signalMode === 'expected')
+    });
+    copyTsv(mat.header, mat.rows, $('copyTargetMatrixBtn'));
+  };
+
+  renderOverviewTables();
+}
+
+function renderOverviewTables() {
+  const container = $('overviewTables');
+  if (!container) return;
   const run = state.results;
   const site = currentSite();
-  const settings = site.settings;
-  const activeCtrl = currentControlSample(site);
+  const minDepth = Number(site.settings.minDepth) || 0;
+  const pinned = state.pinnedControlBySite.get(site.siteId) || '';
+  const visibleSamples = filterAndOrderSamples(site, site.samples);
+
   const expectedSummary = buildExpectedEditSummary(site, labelFor);
-  const beSamples = site.samples.filter((s) => s.qc.baseEditPurity);
-  const peSamples = site.samples.filter((s) => s.qc.primeSummary);
+  const beSamples = visibleSamples.filter((s) => s.qc.baseEditPurity);
+  const peSamples = visibleSamples.filter((s) => s.qc.primeSummary);
+  const indelSamples = visibleSamples.filter((s) => s.qc.indelSummary);
+  const isPrimeMode = peSamples.length > 0;
+
   const peHasScaffold = peSamples.some((s) => s.qc.primeSummary?.hasScaffoldCheck);
   const peFirstWin = peSamples[0]?.qc?.primeSummary?.windowRange || null;
-  const peWinTag = peFirstWin
-    ? `Window ${peFirstWin.start}–${peFirstWin.end} bp (±${peFirstWin.pad} bp)`
-    : 'Full amplicon';
+  const peWinTag = peFirstWin ? `Window ${peFirstWin.start}-${peFirstWin.end} bp (+/-${peFirstWin.pad} bp)` : 'Full amplicon';
 
-  const peRowsHtml = peSamples.map((s) => {
-    const pe = s.qc.primeSummary;
-    const ratioTxt = pe.editToIndelRatio != null
-      ? `${pe.editToIndelRatio >= 100 ? '>99' : pe.editToIndelRatio.toFixed(1)}x`
-      : (pe.pureIntendedReads > 0 ? '∞' : '--');
-    const partialTotalPct = (pe.partialIntendedPct || 0) + (pe.partialIntendedWithUnwantedPct || 0);
-    const partialTotalReads = (pe.partialIntendedReads || 0) + (pe.partialIntendedWithUnwantedReads || 0);
-    const anyUnwIndelPct = pe.anyUnwantedIndelPct ?? pe.unwantedIndelPct ?? 0;
-    const anyUnwIndelReads = pe.anyUnwantedIndelReads ?? pe.unwantedIndelReads ?? 0;
+  const peSectionHtml = peSamples.length ? (() => {
+    const peRowsHtml = peSamples.map((s) => {
+      const pe = s.qc.primeSummary;
+      const isLow = minDepth > 0 && s.qc.alignedReads < minDepth;
+      const isPinned = s.sample === pinned;
+      const noEval = (pe.evaluableReads || 0) === 0;
+      const ciTxt = !noEval && pe.pureIntendedCiLow != null
+        ? `${formatPct(pe.pureIntendedCiLow, 1)}-${formatPct(pe.pureIntendedCiHigh, 1)}%`
+        : 'N/A';
+      const ratioTxt = noEval ? 'N/A'
+        : (pe.editToIndelRatio != null ? `${pe.editToIndelRatio >= 100 ? '>99' : pe.editToIndelRatio.toFixed(1)}x` : (pe.pureIntendedReads > 0 ? 'Inf' : '--'));
+      const partialPct = (pe.partialIntendedPct || 0) + (pe.partialIntendedWithUnwantedPct || 0);
+      const partialReads = (pe.partialIntendedReads || 0) + (pe.partialIntendedWithUnwantedReads || 0);
+      const anyUnwIndelPct = pe.anyUnwantedIndelPct ?? pe.unwantedIndelPct ?? 0;
+      const anyUnwIndelReads = pe.anyUnwantedIndelReads ?? pe.unwantedIndelReads ?? 0;
+      const fmtPePct = (v, d = 2) => (noEval ? 'N/A' : `${formatPct(v, d)}%`);
+      return `
+        <tr class="${isLow ? 'low-depth-row' : ''} ${isPinned ? 'pinned-row' : ''}">
+          <td class="sticky-col"><strong>${escapeHtml(labelFor(s.sample))}</strong>${isPinned ? ' <span class="status-pill info">Pin</span>' : ''}</td>
+          <td class="num">${formatInt(pe.evaluableReads ?? pe.alignedReads)} ${depthStatusPill(s.qc.alignedReads, minDepth)}</td>
+          <td class="num"><strong>${fmtPePct(pe.pureIntendedPct)}</strong> <span class="sub-val">(${ciTxt}, ${formatInt(pe.pureIntendedReads)})</span></td>
+          <td class="num">${fmtPePct(pe.intendedWithUnwantedPct)} <span class="sub-val">(${formatInt(pe.intendedWithUnwantedReads)})</span></td>
+          <td class="num">${fmtPePct(partialPct)} <span class="sub-val">(${formatInt(partialReads)})</span></td>
+          <td class="num"><strong>${fmtPePct(anyUnwIndelPct)}</strong> <span class="sub-val">(${formatInt(anyUnwIndelReads)})</span></td>
+          <td class="num">${fmtPePct(pe.unwantedSubPct)} <span class="sub-val">(${formatInt(pe.unwantedSubReads)})</span></td>
+          <td class="num"><strong>${fmtPePct(pe.pePurityPct, 1)}</strong> <span class="sub-val">(${ratioTxt})</span></td>
+          ${peHasScaffold ? `<td class="num">${fmtPePct(pe.scaffoldIncorpPct || 0)} <span class="sub-val">(${formatInt(pe.scaffoldIncorpReads || 0)})</span></td>` : ''}
+          <td class="num">${fmtPePct(pe.uneditedPct)} <span class="sub-val">(${formatInt(pe.uneditedReads)})</span></td>
+        </tr>
+      `;
+    }).join('');
     return `
-      <tr>
-        <td><strong>${escapeHtml(labelFor(s.sample))}</strong></td>
-        <td><strong>${formatPct(pe.pureIntendedPct, 2)}%</strong> <span class="mono">(${formatPct(pe.pureIntendedCiLow, 1)}–${formatPct(pe.pureIntendedCiHigh, 1)}%, ${formatInt(pe.pureIntendedReads)})</span></td>
-        <td>${formatPct(pe.intendedWithUnwantedPct, 2)}% <span class="mono">(${formatInt(pe.intendedWithUnwantedReads)})</span></td>
-        <td>${formatPct(partialTotalPct, 2)}% <span class="mono">(${formatInt(partialTotalReads)})</span></td>
-        <td>${formatPct(pe.unwantedIndelPct, 2)}% <span class="mono">(${formatInt(pe.unwantedIndelReads)})</span></td>
-        <td><strong>${formatPct(anyUnwIndelPct, 2)}%</strong> <span class="mono">(${formatInt(anyUnwIndelReads)})</span></td>
-        <td>${formatPct(pe.unwantedSubPct, 2)}% <span class="mono">(${formatInt(pe.unwantedSubReads)})</span></td>
-        <td><strong>${formatPct(pe.pePurityPct, 1)}%</strong> <span class="mono">(${ratioTxt})</span></td>
-        ${peHasScaffold ? `<td>${formatPct(pe.scaffoldIncorpPct || 0, 2)}% <span class="mono">(${formatInt(pe.scaffoldIncorpReads || 0)})</span></td>` : ''}
-        <td>${formatPct(pe.uneditedPct, 2)}% <span class="mono">(${formatInt(pe.uneditedReads)})</span></td>
-        <td><span class="mono">${formatInt(pe.uncoveredReads || 0)} / ${formatInt(pe.evaluableReads ?? pe.alignedReads)}</span></td>
-      </tr>
+      <div>
+        <div class="section-toolbar">
+          <h3>${escapeHtml(t('secPeClass'))} <span class="scope-note">${escapeHtml(peWinTag)}</span></h3>
+          <button class="btn compact" id="copyPeBtn" type="button">${escapeHtml(t('copyExcel'))}</button>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead><tr>
+              <th class="sticky-col">Sample</th>
+              <th class="num">Eval reads</th>
+              <th class="num">Pure intended PE (95% CI)</th>
+              <th class="num">PE + unwanted</th>
+              <th class="num">Partial</th>
+              <th class="num">Any unw indel</th>
+              <th class="num">Unw sub</th>
+              <th class="num">PE purity (Edit:Indel)</th>
+              ${peHasScaffold ? '<th class="num">Scaffold</th>' : ''}
+              <th class="num">Unedited WT</th>
+            </tr></thead>
+            <tbody>${peRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
     `;
-  }).join('');
+  })() : '';
 
-  const indelSamples = site.samples.filter((s) => s.qc.indelSummary);
   const overviewHasScoped = indelSamples.some((s) => s.qc.indelSummary?.hasScopedWindow);
   const indelScopeKey = (state.indelScope === 'full' || !overviewHasScoped) ? 'full' : 'scoped';
-  const indelScopeLabel = indelScopeKey === 'full'
-    ? 'Full amplicon'
-    : (indelSamples[0]?.qc?.indelSummary?.scopeLabel || 'Scoped window');
-  const indelRowsHtml = indelSamples.map((s) => {
-    const ind = s.qc.indelSummary[indelScopeKey] || s.qc.indelSummary.full;
-    const diRatio = ind.delToInsRatio != null
-      ? `${ind.delToInsRatio >= 100 ? '>99' : ind.delToInsRatio.toFixed(2)}`
-      : (ind.anyDeletionReads > 0 ? '∞' : '--');
+  const indelScopeLabel = indelScopeKey === 'full' ? t('scopeFull') : (indelSamples[0]?.qc?.indelSummary?.scopeLabel || t('scopeWindow'));
+  const indelSectionHtml = indelSamples.length ? (() => {
+    const indelRowsHtml = indelSamples.map((s) => {
+      const ind = s.qc.indelSummary[indelScopeKey] || s.qc.indelSummary.full;
+      const isLow = minDepth > 0 && s.qc.alignedReads < minDepth;
+      const diRatio = ind.delToInsRatio != null ? `${ind.delToInsRatio >= 100 ? '>99' : ind.delToInsRatio.toFixed(2)}` : (ind.anyDeletionReads > 0 ? 'Inf' : '--');
+      return `
+        <tr class="${isLow ? 'low-depth-row' : ''}">
+          <td class="sticky-col"><strong>${escapeHtml(labelFor(s.sample))}</strong></td>
+          <td class="num">${formatPct(ind.pureDeletionPct, 2)}% <span class="sub-val">(${formatInt(ind.pureDeletionReads)})</span></td>
+          <td class="num">${formatPct(ind.pureInsertionPct, 2)}% <span class="sub-val">(${formatInt(ind.pureInsertionReads)})</span></td>
+          <td class="num">${formatPct(ind.complexDelInsPct, 2)}% <span class="sub-val">(${formatInt(ind.complexDelInsReads)})</span></td>
+          <td class="num"><strong>${formatPct(ind.anyDeletionPct, 2)}%</strong> <span class="sub-val">(${formatInt(ind.anyDeletionReads)})</span></td>
+          <td class="num"><strong>${formatPct(ind.anyInsertionPct, 2)}%</strong> <span class="sub-val">(${formatInt(ind.anyInsertionReads)})</span></td>
+          <td class="num"><strong>${formatPct(ind.anyIndelPct, 2)}%</strong> <span class="sub-val">(${formatInt(ind.anyIndelReads)})</span></td>
+          <td class="num">${formatPct(ind.frameshiftOfIndelPct, 1)}%</td>
+          <td class="num">${diRatio}</td>
+        </tr>
+      `;
+    }).join('');
     return `
-      <tr>
-        <td><strong>${escapeHtml(labelFor(s.sample))}</strong></td>
-        <td>${formatPct(ind.pureDeletionPct, 2)}% <span class="mono">(${formatInt(ind.pureDeletionReads)})</span></td>
-        <td>${formatPct(ind.pureInsertionPct, 2)}% <span class="mono">(${formatInt(ind.pureInsertionReads)})</span></td>
-        <td>${formatPct(ind.complexDelInsPct, 2)}% <span class="mono">(${formatInt(ind.complexDelInsReads)})</span></td>
-        <td><strong>${formatPct(ind.anyDeletionPct, 2)}%</strong> <span class="mono">(${formatInt(ind.anyDeletionReads)})</span></td>
-        <td><strong>${formatPct(ind.anyInsertionPct, 2)}%</strong> <span class="mono">(${formatInt(ind.anyInsertionReads)})</span></td>
-        <td><strong>${formatPct(ind.anyIndelPct, 2)}%</strong> <span class="mono">(${formatInt(ind.anyIndelReads)})</span></td>
-        <td>${formatPct(ind.frameshiftOfIndelPct, 1)}% <span class="mono">(${formatInt(ind.frameshiftReads)})</span></td>
-        <td><span class="mono">${diRatio}</span></td>
-      </tr>
+      <div>
+        <div class="section-toolbar">
+          <h3>${escapeHtml(t('secIndelBreak'))} <span class="scope-note">${escapeHtml(indelScopeLabel)}</span></h3>
+          <div class="filter-group">
+            <div class="segmented" role="radiogroup" aria-label="Indel scope">
+              <button class="seg-opt ${indelScopeKey === 'scoped' ? 'active' : ''}" type="button" role="radio" aria-checked="${indelScopeKey === 'scoped' ? 'true' : 'false'}" data-indel-scope="scoped" ${overviewHasScoped ? '' : 'disabled'}>${escapeHtml(t('scopeWindow'))}</button>
+              <button class="seg-opt ${indelScopeKey === 'full' ? 'active' : ''}" type="button" role="radio" aria-checked="${indelScopeKey === 'full' ? 'true' : 'false'}" data-indel-scope="full">${escapeHtml(t('scopeFull'))}</button>
+            </div>
+            <button class="btn compact" id="copyIndelBreakdownBtn" type="button">${escapeHtml(t('copyExcel'))}</button>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead><tr>
+              <th class="sticky-col">Sample</th>
+              <th class="num">Pure del</th>
+              <th class="num">Pure ins</th>
+              <th class="num">Del + ins</th>
+              <th class="num">Any del</th>
+              <th class="num">Any ins</th>
+              <th class="num">Total indel</th>
+              <th class="num">Frameshift</th>
+              <th class="num">Del:Ins</th>
+            </tr></thead>
+            <tbody>${indelRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
     `;
-  }).join('');
+  })() : '';
 
-  const expectedRowsHtml = expectedSummary ? expectedSummary.rows.map((row) => {
-    const ci = wilsonCI95(row.expectedReads, row.denominator);
+  const visibleIdSet = new Set(visibleSamples.map((s) => s.sample));
+  const expectedSectionHtml = expectedSummary ? (() => {
+    const filteredExpRows = expectedSummary.rows.filter((r) => visibleIdSet.has(r.rawSample));
+    const orderedExpRows = pinned && filteredExpRows.some((r) => r.rawSample === pinned)
+      ? [filteredExpRows.find((r) => r.rawSample === pinned), ...filteredExpRows.filter((r) => r.rawSample !== pinned)]
+      : filteredExpRows;
+    const rowsHtml = orderedExpRows.map((row) => {
+      const ciHtml = row.denominator > 0
+        ? (() => { const ci = wilsonCI95(row.expectedReads, row.denominator); return `${formatPct(row.percent, 2)}% <span class="sub-val">(${formatPct(ci.pctLow, 1)}-${formatPct(ci.pctHigh, 1)}%)</span>`; })()
+        : 'N/A';
+      const isLow = minDepth > 0 && row.alignedReads < minDepth;
+      const isPinned = row.rawSample === pinned;
+      return `
+        <tr class="${isLow ? 'low-depth-row' : ''} ${isPinned ? 'pinned-row' : ''}">
+          <td class="sticky-col"><strong>${escapeHtml(row.sample)}</strong>${isPinned ? ' <span class="status-pill info">Pin</span>' : ''}</td>
+          <td class="num"><strong>${formatPct(row.peakPercent, 2)}%</strong> <span class="sub-val">${escapeHtml(row.topPosition ? `(pos ${row.topPosition.position} ${row.topPosition.refBase})` : '')}</span></td>
+          <td class="num">${ciHtml}</td>
+          <td class="num">${formatInt(row.expectedReads)} / ${formatInt(row.denominator)}</td>
+        </tr>
+      `;
+    }).join('');
     return `
-    <tr>
-      <td>${escapeHtml(row.sample)}</td>
-      <td>${formatInt(row.expectedReads)}</td>
-      <td>${formatInt(row.denominator)}</td>
-      <td>${formatPct(row.percent, 3)}% <span class="mono">(${formatPct(ci.pctLow, 2)}–${formatPct(ci.pctHigh, 2)}%)</span></td>
-      <td>${escapeHtml(row.topPosition ? `${row.topPosition.position} ${row.topPosition.refBase}, ${formatPct(row.topPosition.expectedEditPercent, 3)}%` : 'none')}</td>
-    </tr>
-  `;
-  }).join('') : '';
-
-  const bePurityRowsHtml = beSamples.map((s) => {
-    const be = s.qc.baseEditPurity;
-    return `
-      <tr>
-        <td><strong>${escapeHtml(labelFor(s.sample))}</strong></td>
-        <td><span class="mono">${escapeHtml(be.label)}</span></td>
-        <td>${formatPct(be.expectedPurePct, 2)}% <span class="mono">(${formatInt(be.expectedPureReads)})</span></td>
-        <td>${formatPct(be.expectedWithByproductPct, 2)}% <span class="mono">(${formatInt(be.expectedWithByproductReads)})</span></td>
-        <td>${formatPct(be.byproductOnlyPct, 2)}% <span class="mono">(${formatInt(be.byproductOnlyReads)})</span></td>
-        <td>${formatPct(be.uneditedScopePct, 2)}% <span class="mono">(${formatInt(be.uneditedScopeReads)})</span></td>
-        <td><strong>${formatPct(be.productPurityPct, 2)}%</strong></td>
-      </tr>
+      <div>
+        <div class="section-toolbar">
+          <h3>${escapeHtml(t('secExpectedEdit'))} <span class="scope-note">${escapeHtml(expectedSummary.label)}${expectedSummary.dual ? ' (dual-strand)' : ''}</span></h3>
+          <button class="btn compact" id="copyExpectedBtn" type="button">${escapeHtml(t('copyExcel'))}</button>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead><tr>
+              <th class="sticky-col">Sample</th>
+              <th class="num">Peak target edit %</th>
+              <th class="num">Pooled target window % (95% CI)</th>
+              <th class="num">Expected / covered bases</th>
+            </tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
     `;
-  }).join('');
+  })() : '';
 
-  const siteRowsHtml = run.sites.length > 1 ? run.sites.map((item) => {
-    const passed = item.samples.reduce((sum, s) => sum + s.qc.passedReads, 0);
-    const aligned = item.samples.reduce((sum, s) => sum + s.qc.alignedReads, 0);
-    const warnings = item.samples.reduce((sum, s) => sum + s.warnings.length, 0);
+  const beSectionHtml = beSamples.length ? (() => {
+    const beRowsHtml = beSamples.map((s) => {
+      const be = s.qc.baseEditPurity;
+      const isLow = minDepth > 0 && s.qc.alignedReads < minDepth;
+      return `
+        <tr class="${isLow ? 'low-depth-row' : ''}">
+          <td class="sticky-col"><strong>${escapeHtml(labelFor(s.sample))}</strong></td>
+          <td class="num"><strong>${formatPct(be.expectedPurePct, 2)}%</strong> <span class="sub-val">(${formatInt(be.expectedPureReads)})</span></td>
+          <td class="num">${formatPct(be.expectedWithByproductPct, 2)}% <span class="sub-val">(${formatInt(be.expectedWithByproductReads)})</span></td>
+          <td class="num">${formatPct(be.byproductOnlyPct, 2)}% <span class="sub-val">(${formatInt(be.byproductOnlyReads)})</span></td>
+          <td class="num">${formatPct(be.uneditedScopePct, 2)}%</td>
+          <td class="num"><strong>${formatPct(be.productPurityPct, 1)}%</strong></td>
+        </tr>
+      `;
+    }).join('');
     return `
-      <tr>
-        <td><strong>${escapeHtml(item.siteName)}</strong></td>
-        <td>${formatInt(item.reference.length)} bp</td>
-        <td>${formatInt(item.samples.length)}</td>
-        <td>${formatInt(passed)}</td>
-        <td>${formatInt(aligned)}</td>
-        <td>${formatPct(item.maxPercent, 2)}%</td>
-        <td>${warnings ? `<span class="badge warn">${warnings} warning(s)</span>` : '<span class="badge good">OK</span>'}</td>
-      </tr>
+      <div>
+        <div class="section-toolbar">
+          <h3>${escapeHtml(t('secBePurity'))} <span class="scope-note">${escapeHtml(beSamples[0].qc.baseEditPurity.label)}</span></h3>
+          <button class="btn compact" id="copyBePurityBtn" type="button">${escapeHtml(t('copyExcel'))}</button>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead><tr>
+              <th class="sticky-col">Sample</th>
+              <th class="num">Pure expected</th>
+              <th class="num">Expected + byproduct</th>
+              <th class="num">Byproduct only</th>
+              <th class="num">Unedited</th>
+              <th class="num">Product purity</th>
+            </tr></thead>
+            <tbody>${beRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
     `;
-  }).join('') : '';
+  })() : '';
+
+  const multiSiteHtml = run.sites.length > 1 ? (() => {
+    const siteRows = run.sites.map((item) => {
+      const passed = item.samples.reduce((sum, s) => sum + s.qc.passedReads, 0);
+      const aligned = item.samples.reduce((sum, s) => sum + s.qc.alignedReads, 0);
+      const warns = item.samples.reduce((sum, s) => sum + s.warnings.length, 0);
+      return `
+        <tr>
+          <td class="sticky-col"><strong>${escapeHtml(item.siteName)}</strong></td>
+          <td class="num">${formatInt(item.reference.length)} bp</td>
+          <td class="num">${formatInt(item.samples.length)}</td>
+          <td class="num">${formatInt(passed)}</td>
+          <td class="num">${formatInt(aligned)}</td>
+          <td class="num">${formatPct(item.maxPercent, 2)}%</td>
+          <td>${warns ? `<span class="status-pill warn">${warns} alert(s)</span>` : '<span class="status-pill good">OK</span>'}</td>
+        </tr>
+      `;
+    }).join('');
+    return `
+      <div>
+        <div class="section-toolbar"><h3>${escapeHtml(t('secMultiSite'))}</h3></div>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th class="sticky-col">Site</th><th class="num">Ref</th><th class="num">Samples</th><th class="num">QC-passed</th><th class="num">Aligned</th><th class="num">Max edit</th><th>Status</th></tr></thead>
+            <tbody>${siteRows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  })() : '';
 
   const sortedSamples = getOverviewSortedSamples(site);
   const maxDepthVal = Math.max(1, ...site.samples.map((s) => s.qc.alignedReads));
   const sampleRowsHtml = sortedSamples.map((sample) => {
-    const warnBadge = sample.warnings.length ? `<span class="badge warn">${escapeHtml(sample.warnings.join(', '))}</span>` : '<span class="badge good">OK</span>';
+    const isLow = minDepth > 0 && sample.qc.alignedReads < minDepth;
+    const isPinned = sample.sample === pinned;
+    const statusHtml = sample.warnings.length
+      ? `<span class="status-pill warn">${escapeHtml(sample.warnings[0])}${sample.warnings.length > 1 ? ` (+${sample.warnings.length - 1})` : ''}</span>`
+      : depthStatusPill(sample.qc.alignedReads, minDepth);
     return `
-      <tr>
-        <td><strong>${escapeHtml(labelFor(sample.sample))}</strong><br><span class="mono">${escapeHtml(sample.files.join(', '))}</span></td>
-        <td>${formatInt(sample.qc.passedReads)}</td>
-        <td>${formatInt(sample.qc.alignedReads)}<div class="bar"><i style="width:${Math.min(100, sample.qc.alignedReads / maxDepthVal * 100)}%"></i></div></td>
-        <td>${formatInt(sample.qc.uniqueReads)}</td>
-        <td>${formatPct(sample.qc.meanQuality, 1)}</td>
-        <td>${formatPct(sample.qc.meanIdentity * 100, 1)}%</td>
-        <td>${formatPct(sample.maxPercent, 2)}%</td>
-        <td>${warnBadge}</td>
+      <tr class="${isLow ? 'low-depth-row' : ''} ${isPinned ? 'pinned-row' : ''}">
+        <td class="sticky-col"><strong>${escapeHtml(labelFor(sample.sample))}</strong>${isPinned ? ' <span class="status-pill info">Pin</span>' : ''}</td>
+        <td class="num">${formatInt(sample.qc.passedReads)}</td>
+        <td class="num">${formatInt(sample.qc.alignedReads)}<div class="depth-bar" style="margin-left:auto"><i style="width:${Math.min(100, sample.qc.alignedReads / maxDepthVal * 100)}%"></i></div></td>
+        <td class="num">${formatInt(sample.qc.uniqueReads)}</td>
+        <td class="num">${formatPct(sample.qc.meanQuality, 1)}</td>
+        <td class="num">${formatPct(sample.qc.meanIdentity * 100, 1)}%</td>
+        <td class="num"><strong>${formatPct(sample.maxPercent, 2)}%</strong></td>
+        <td>${statusHtml}</td>
       </tr>
     `;
   }).join('');
 
-  els.tabBody.innerHTML = `
-    <div class="quality-grid">
-      <div class="mini"><span>Displayed site</span><strong>${escapeHtml(site.siteName)}</strong></div>
-      <div class="mini"><span>Reference length</span><strong>${formatInt(site.reference.length)} bp</strong></div>
-      <div class="mini"><span>Signal</span><strong>${escapeHtml(getSignalLabel(settings.signalMode))}</strong></div>
-      <div class="mini"><span>Target positions</span><strong>${escapeHtml(formatTargetSet(settings.targets) || 'none')}</strong></div>
-      <div class="mini"><span>Target source</span><strong>${escapeHtml(settings.targetSource)}</strong></div>
-      ${activeCtrl ? `<div class="mini"><span>Heatmap background</span><strong>-${escapeHtml(labelFor(activeCtrl))}</strong></div>` : ''}
-    </div>
-
-    ${peSamples.length ? `
-    <div class="section-toolbar">
-      <h3>Prime Editing Read-Level Classification <span class="badge info">${escapeHtml(peWinTag)}</span></h3>
-      <button class="btn sm" id="copyPeBtn" type="button">Copy for Excel / Prism</button>
-    </div>
-    <div class="table-scroll" style="margin-bottom:12px">
-      <table>
-        <thead><tr><th>sample</th><th>pure intended PE (95% CI)</th><th>intended + unwanted</th><th>partial</th><th>unwanted indel only</th><th>any unwanted indel</th><th>unwanted sub</th><th>PE purity (Edit:Indel)</th>${peHasScaffold ? '<th>scaffold incorp</th>' : ''}<th>unedited WT</th><th>uncovered / eval</th></tr></thead>
-        <tbody>${peRowsHtml}</tbody>
-      </table>
-    </div>` : ''}
-
-    ${indelSamples.length ? `
-    <div class="section-toolbar">
-      <h3>Insertion &amp; Deletion Read-Level Breakdown <span class="badge info">${escapeHtml(indelScopeLabel)}</span></h3>
-      <div class="btns">
-        <select id="overviewIndelScope" class="toolbar-select" aria-label="Indel breakdown scope">
-          <option value="scoped" ${indelScopeKey === 'scoped' ? 'selected' : ''} ${overviewHasScoped ? '' : 'disabled'}>${overviewHasScoped ? 'Target / PE window' : 'Target / PE window (none)'}</option>
-          <option value="full" ${indelScopeKey === 'full' ? 'selected' : ''}>Full amplicon</option>
-        </select>
-        <button class="btn sm" id="copyIndelBreakdownBtn" type="button">Copy for Excel / Prism</button>
+  const sampleOverviewHtml = `
+    <div>
+      <div class="section-toolbar">
+        <h3>${escapeHtml(t('secSampleOverview'))} <span class="scope-note">${visibleSamples.length} / ${site.samples.length}</span></h3>
+        <button class="btn compact" id="copyOverviewBtn" type="button">${escapeHtml(t('copyExcel'))}</button>
       </div>
-    </div>
-    <div class="table-scroll" style="margin-bottom:12px">
-      <table>
-        <thead><tr><th>sample</th><th>pure del</th><th>pure ins</th><th>del + ins</th><th>any del</th><th>any ins</th><th>total indel</th><th>frameshift (% indels)</th><th>del:ins</th></tr></thead>
-        <tbody>${indelRowsHtml}</tbody>
-      </table>
-    </div>` : ''}
-
-    ${siteRowsHtml ? `
-    <div class="section-toolbar"><h3>Multi-Site Summary</h3></div>
-    <div class="table-scroll" style="margin-bottom:12px">
-      <table>
-        <thead><tr><th>site</th><th>reference</th><th>samples</th><th>QC-passed</th><th>aligned</th><th>max per-base edit</th><th>status</th></tr></thead>
-        <tbody>${siteRowsHtml}</tbody>
-      </table>
-    </div>` : ''}
-
-    ${expectedSummary ? `
-    <div class="section-toolbar">
-      <h3>Expected Edit Summary (${escapeHtml(expectedSummary.label)})</h3>
-      <button class="btn sm" id="copyExpectedBtn" type="button">Copy for Excel / Prism</button>
-    </div>
-    <div class="table-scroll" style="margin-bottom:12px">
-      <table>
-        <thead><tr><th>sample</th><th>expected reads</th><th>covered target reads</th><th>current-target rate (Wilson 95% CI)</th><th>top expected position</th></tr></thead>
-        <tbody>${expectedRowsHtml}</tbody>
-      </table>
-    </div>` : ''}
-
-    ${beSamples.length ? `
-    <div class="section-toolbar">
-      <h3>Base Editing Read-Level Product Purity</h3>
-      <button class="btn sm" id="copyBePurityBtn" type="button">Copy for Excel / Prism</button>
-    </div>
-    <div class="table-scroll" style="margin-bottom:12px">
-      <table>
-        <thead><tr><th>sample</th><th>edit</th><th>pure expected</th><th>expected + byproduct</th><th>byproduct only</th><th>unedited</th><th>product purity</th></tr></thead>
-        <tbody>${bePurityRowsHtml}</tbody>
-      </table>
-    </div>` : ''}
-
-    <div class="section-toolbar">
-      <h3>Sample Overview</h3>
-      <button class="btn sm" id="copyOverviewBtn" type="button">Copy for Excel / Prism</button>
-    </div>
-    <div class="table-scroll">
-      <table>
-        <thead><tr>${overviewTh('sample', 'sample')}${overviewTh('passedReads', 'QC-passed')}${overviewTh('alignedReads', 'aligned')}${overviewTh('uniqueReads', 'unique alleles')}${overviewTh('meanQuality', 'mean Q')}${overviewTh('meanIdentity', 'mean identity')}${overviewTh('maxPercent', 'max edit %')}${overviewTh('warnings', 'status')}</tr></thead>
-        <tbody>${sampleRowsHtml}</tbody>
-      </table>
+      <div class="table-scroll">
+        <table>
+          <thead><tr>
+            <th class="sticky-col"><button class="sort-head" data-overview-sort="sample" type="button">Sample<span>${state.overviewSort.key === 'sample' ? (state.overviewSort.direction === 'asc' ? '▲' : '▼') : ''}</span></button></th>
+            ${overviewTh('passedReads', 'QC-passed', true)}
+            ${overviewTh('alignedReads', 'Aligned', true)}
+            ${overviewTh('uniqueReads', 'Alleles', true)}
+            ${overviewTh('meanQuality', 'Mean Q', true)}
+            ${overviewTh('meanIdentity', 'Identity', true)}
+            ${overviewTh('maxPercent', 'Max edit', true)}
+            ${overviewTh('warnings', 'Status', false)}
+          </tr></thead>
+          <tbody>${sampleRowsHtml || `<tr><td colspan="8" class="hint">${escapeHtml(t('noMatchFilter'))}</td></tr>`}</tbody>
+        </table>
+      </div>
     </div>
   `;
 
+  const bodySections = isPrimeMode
+    ? [peSectionHtml, indelSectionHtml, multiSiteHtml, sampleOverviewHtml]
+    : [expectedSectionHtml, beSectionHtml, multiSiteHtml, sampleOverviewHtml, indelSectionHtml];
+
+  container.innerHTML = bodySections.filter(Boolean).join('');
+
   if ($('copyPeBtn')) {
     $('copyPeBtn').onclick = () => {
-      const headers = ['sample', 'pure_intended_pct', 'ci95_low_pct', 'ci95_high_pct', 'pure_intended_reads', 'intended_with_unwanted_pct', 'partial_pct', 'unwanted_indel_only_pct', 'unwanted_indel_only_reads', 'any_unwanted_indel_pct', 'any_unwanted_indel_reads', 'unwanted_sub_pct', 'pe_purity_vs_indel_pct', 'edit_to_indel_ratio'];
+      const headers = ['sample', 'evaluable_reads', 'pure_intended_pct', 'ci95_low_pct', 'ci95_high_pct', 'pure_intended_reads', 'intended_with_unwanted_pct', 'partial_pct', 'any_unwanted_indel_pct', 'unwanted_sub_pct', 'pe_purity_pct', 'edit_to_indel_ratio'];
       if (peHasScaffold) headers.push('scaffold_incorp_pct', 'scaffold_incorp_reads');
-      headers.push('unedited_wt_pct', 'uncovered_reads', 'evaluable_reads');
-      copyTsv(
-        headers,
-        peSamples.map((s) => {
-          const pe = s.qc.primeSummary;
-          const partialPct = (pe.partialIntendedPct || 0) + (pe.partialIntendedWithUnwantedPct || 0);
-          const row = [
-            labelFor(s.sample),
-            pe.pureIntendedPct.toFixed(3),
-            (pe.pureIntendedCiLow ?? 0).toFixed(3),
-            (pe.pureIntendedCiHigh ?? 0).toFixed(3),
-            pe.pureIntendedReads,
-            pe.intendedWithUnwantedPct.toFixed(3),
-            partialPct.toFixed(3),
-            (pe.unwantedIndelPct ?? 0).toFixed(3),
-            pe.unwantedIndelReads ?? 0,
-            (pe.anyUnwantedIndelPct ?? pe.unwantedIndelPct ?? 0).toFixed(3),
-            pe.anyUnwantedIndelReads ?? pe.unwantedIndelReads ?? 0,
-            (pe.unwantedSubPct ?? 0).toFixed(3),
-            (pe.pePurityPct ?? 0).toFixed(2),
-            pe.editToIndelRatio != null ? pe.editToIndelRatio.toFixed(3) : ''
-          ];
-          if (peHasScaffold) row.push((pe.scaffoldIncorpPct ?? 0).toFixed(3), pe.scaffoldIncorpReads ?? 0);
-          row.push(pe.uneditedPct.toFixed(3), pe.uncoveredReads || 0, pe.evaluableReads ?? pe.alignedReads);
-          return row;
-        }),
-        $('copyPeBtn')
-      );
-    };
-  }
-  if ($('overviewIndelScope')) {
-    $('overviewIndelScope').onchange = (e) => {
-      state.indelScope = e.target.value === 'full' ? 'full' : 'scoped';
-      renderOverviewTab();
+      headers.push('unedited_wt_pct');
+      copyTsv(headers, peSamples.map((s) => {
+        const pe = s.qc.primeSummary;
+        const noEval = (pe.evaluableReads || 0) === 0;
+        const partialPct = (pe.partialIntendedPct || 0) + (pe.partialIntendedWithUnwantedPct || 0);
+        const row = [
+          labelFor(s.sample), pe.evaluableReads ?? pe.alignedReads,
+          noEval ? '' : pe.pureIntendedPct.toFixed(3),
+          !noEval && pe.pureIntendedCiLow != null ? pe.pureIntendedCiLow.toFixed(3) : '',
+          !noEval && pe.pureIntendedCiHigh != null ? pe.pureIntendedCiHigh.toFixed(3) : '',
+          pe.pureIntendedReads, noEval ? '' : pe.intendedWithUnwantedPct.toFixed(3), noEval ? '' : partialPct.toFixed(3),
+          noEval ? '' : (pe.anyUnwantedIndelPct ?? pe.unwantedIndelPct ?? 0).toFixed(3), noEval ? '' : (pe.unwantedSubPct ?? 0).toFixed(3),
+          noEval ? '' : (pe.pePurityPct ?? 0).toFixed(2), !noEval && pe.editToIndelRatio != null ? pe.editToIndelRatio.toFixed(3) : ''
+        ];
+        if (peHasScaffold) row.push(noEval ? '' : (pe.scaffoldIncorpPct ?? 0).toFixed(3), pe.scaffoldIncorpReads ?? 0);
+        row.push(noEval ? '' : pe.uneditedPct.toFixed(3));
+        return row;
+      }), $('copyPeBtn'));
     };
   }
   if ($('copyIndelBreakdownBtn') && indelSamples.length) {
     $('copyIndelBreakdownBtn').onclick = () => copyTsv(
-      ['sample', 'scope', 'pure_del_pct', 'pure_del_reads', 'pure_ins_pct', 'pure_ins_reads', 'del_ins_pct', 'any_del_pct', 'any_ins_pct', 'total_indel_pct', 'frameshift_of_indel_pct', 'del_to_ins_ratio'],
+      ['sample', 'scope', 'pure_del_pct', 'pure_ins_pct', 'del_ins_pct', 'any_del_pct', 'any_ins_pct', 'total_indel_pct', 'frameshift_pct', 'del_to_ins_ratio'],
       indelSamples.map((s) => {
         const ind = s.qc.indelSummary[indelScopeKey] || s.qc.indelSummary.full;
-        return [
-          labelFor(s.sample),
-          indelScopeLabel,
-          ind.pureDeletionPct.toFixed(3),
-          ind.pureDeletionReads,
-          ind.pureInsertionPct.toFixed(3),
-          ind.pureInsertionReads,
-          ind.complexDelInsPct.toFixed(3),
-          ind.anyDeletionPct.toFixed(3),
-          ind.anyInsertionPct.toFixed(3),
-          ind.anyIndelPct.toFixed(3),
-          ind.frameshiftOfIndelPct.toFixed(2),
-          ind.delToInsRatio != null ? ind.delToInsRatio.toFixed(3) : ''
-        ];
-      }),
-      $('copyIndelBreakdownBtn')
+        return [labelFor(s.sample), indelScopeLabel, ind.pureDeletionPct.toFixed(3), ind.pureInsertionPct.toFixed(3), ind.complexDelInsPct.toFixed(3), ind.anyDeletionPct.toFixed(3), ind.anyInsertionPct.toFixed(3), ind.anyIndelPct.toFixed(3), ind.frameshiftOfIndelPct.toFixed(2), ind.delToInsRatio != null ? ind.delToInsRatio.toFixed(3) : ''];
+      }), $('copyIndelBreakdownBtn')
     );
   }
   if ($('copyExpectedBtn') && expectedSummary) {
     $('copyExpectedBtn').onclick = () => copyTsv(
-      ['sample', 'expected_reads', 'covered_target_reads', 'target_rate_pct', 'ci95_low_pct', 'ci95_high_pct', 'top_position'],
-      expectedSummary.rows.map((r) => {
-        const ci = wilsonCI95(r.expectedReads, r.denominator);
-        return [r.sample, r.expectedReads, r.denominator, r.percent.toFixed(4), ci.pctLow.toFixed(4), ci.pctHigh.toFixed(4), r.topPosition ? `${r.topPosition.position}${r.topPosition.refBase}:${r.topPosition.expectedEditPercent.toFixed(3)}%` : ''];
-      }),
-      $('copyExpectedBtn')
+      ['sample', 'peak_target_pct', 'top_position', 'pooled_target_pct', 'ci95_low_pct', 'ci95_high_pct', 'expected_reads', 'covered_target_reads'],
+      expectedSummary.rows.filter((r) => visibleIdSet.has(r.rawSample)).map((r) => {
+        const ci = r.denominator > 0 ? wilsonCI95(r.expectedReads, r.denominator) : null;
+        return [r.sample, r.peakPercent.toFixed(3), r.topPosition ? `${r.topPosition.position}${r.topPosition.refBase}` : '', r.denominator > 0 ? r.percent.toFixed(3) : '', ci ? ci.pctLow.toFixed(3) : '', ci ? ci.pctHigh.toFixed(3) : '', r.expectedReads, r.denominator];
+      }), $('copyExpectedBtn')
     );
   }
   if ($('copyBePurityBtn') && beSamples.length) {
     $('copyBePurityBtn').onclick = () => copyTsv(
-      ['sample', 'edit', 'pure_expected_pct', 'pure_expected_reads', 'expected_with_byproduct_pct', 'byproduct_only_pct', 'unedited_pct', 'product_purity_pct'],
+      ['sample', 'edit', 'pure_expected_pct', 'expected_with_byproduct_pct', 'byproduct_only_pct', 'unedited_pct', 'product_purity_pct'],
       beSamples.map((s) => {
         const be = s.qc.baseEditPurity;
-        return [labelFor(s.sample), be.label, be.expectedPurePct.toFixed(3), be.expectedPureReads, be.expectedWithByproductPct.toFixed(3), be.byproductOnlyPct.toFixed(3), be.uneditedScopePct.toFixed(3), be.productPurityPct.toFixed(3)];
-      }),
-      $('copyBePurityBtn')
+        return [labelFor(s.sample), be.label, be.expectedPurePct.toFixed(3), be.expectedWithByproductPct.toFixed(3), be.byproductOnlyPct.toFixed(3), be.uneditedScopePct.toFixed(3), be.productPurityPct.toFixed(2)];
+      }), $('copyBePurityBtn')
     );
   }
   if ($('copyOverviewBtn')) {
@@ -1982,56 +2306,55 @@ function renderOverviewTab() {
 
 function renderQcTab() {
   const site = currentSite();
-  const rows = site.samples.map((sample) => `
-    <tr>
-      <td><strong>${escapeHtml(labelFor(sample.sample))}</strong></td>
-      <td>${formatInt(sample.qc.estimatedRecords)}</td>
-      <td>${formatInt(sample.qc.parsedRecords)}</td>
-      <td>${formatInt(sample.qc.passedReads)}</td>
-      <td>${formatInt(sample.qc.alignedReads)}</td>
-      <td>${formatInt(sample.qc.lowIdentityReads)}</td>
-      <td>${formatInt(sample.qc.lowCoverageReads || 0)}</td>
-      <td>${formatInt(sample.qc.droppedQuality)}</td>
-      <td>${formatInt(sample.qc.droppedShort)}</td>
-      <td>${formatInt(sample.qc.droppedN)}</td>
-      <td>${formatInt(sample.qc.maskedBases || 0)}</td>
-      <td>${formatInt(sample.qc.trimmedBases || 0)}</td>
-      <td>${formatInt(sample.qc.malformedRecords)}</td>
-      <td>${formatInt(sample.qc.pairedReads || 0)}</td>
-      <td>${formatInt(sample.qc.joinedPairs || 0)}</td>
-      <td>${formatInt(sample.qc.unjoinedPairs || 0)}</td>
-      <td>${formatInt(sample.qc.unpairedReads || 0)}</td>
-      <td>${formatInt(sample.qc.noIndelReads)}</td>
-      <td>${formatInt(sample.qc.frameshiftIndelReads || 0)}</td>
-      <td>${sample.qc.readLimitReached ? '<span class="badge warn">limited</span>' : '<span class="badge good">full</span>'}</td>
+  const minDepth = Number(site.settings.minDepth) || 0;
+  const list = filterAndOrderSamples(site, site.samples);
+  const rows = list.map((sample) => `
+    <tr class="${minDepth > 0 && sample.qc.alignedReads < minDepth ? 'low-depth-row' : ''}">
+      <td class="sticky-col"><strong>${escapeHtml(labelFor(sample.sample))}</strong></td>
+      <td>${depthStatusPill(sample.qc.alignedReads, minDepth)}</td>
+      <td class="num">${formatInt(sample.qc.parsedRecords)}</td>
+      <td class="num">${formatInt(sample.qc.passedReads)}</td>
+      <td class="num"><strong>${formatInt(sample.qc.alignedReads)}</strong></td>
+      <td class="num">${formatInt(sample.qc.lowIdentityReads)}</td>
+      <td class="num">${formatInt(sample.qc.lowCoverageReads || 0)}</td>
+      <td class="num">${formatInt(sample.qc.droppedQuality)}</td>
+      <td class="num">${formatInt(sample.qc.droppedShort)}</td>
+      <td class="num">${formatInt(sample.qc.droppedN)}</td>
+      <td class="num">${formatInt(sample.qc.pairedReads || 0)}</td>
+      <td class="num">${formatInt(sample.qc.joinedPairs || 0)}</td>
+      <td class="num">${formatInt(sample.qc.noIndelReads)}</td>
+      <td class="num">${formatInt(sample.qc.frameshiftIndelReads || 0)}</td>
+      <td>${sample.qc.readLimitReached ? '<span class="status-pill warn">Limited</span>' : '<span class="status-pill good">Full</span>'}</td>
     </tr>
   `).join('');
   els.tabBody.innerHTML = `
-    <div class="section-toolbar">
-      <h3>QC &amp; Read Accounting</h3>
-      <button class="btn sm" id="copyQcBtn" type="button">Copy for Excel / Prism</button>
-    </div>
-    <div class="table-scroll">
-      <table>
-        <thead><tr><th>sample</th><th>estimated</th><th>parsed</th><th>QC-passed</th><th>aligned</th><th>low id</th><th>low cov</th><th>low Q</th><th>short</th><th>N drop</th><th>N mask</th><th>trimmed</th><th>malformed</th><th>paired</th><th>joined</th><th>unjoined</th><th>unpaired</th><th>no-indel</th><th>frameshift</th><th>limit</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
+    <div>
+      <div class="section-toolbar">
+        <h3>${escapeHtml(t('secQcAccounting'))} <span class="scope-note">${list.length} / ${site.samples.length}</span></h3>
+        <button class="btn compact" id="copyQcBtn" type="button">${escapeHtml(t('copyExcel'))}</button>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr>
+            <th class="sticky-col">Sample</th><th>Depth</th><th class="num">Parsed</th><th class="num">QC-passed</th><th class="num">Aligned</th>
+            <th class="num">Low id</th><th class="num">Low cov</th><th class="num">Low Q</th><th class="num">Short</th><th class="num">N drop</th>
+            <th class="num">Paired</th><th class="num">Joined</th><th class="num">No-indel</th><th class="num">Frameshift</th><th>Limit</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
     </div>
   `;
-  if ($('copyQcBtn')) {
-    $('copyQcBtn').onclick = () => copyTsv(
-      ['sample', 'estimated', 'parsed', 'passed', 'aligned', 'low_id', 'low_cov', 'low_q', 'short', 'n_drop', 'n_mask', 'trimmed_bases', 'malformed', 'paired', 'joined', 'unjoined', 'unpaired', 'no_indel', 'frameshift'],
-      site.samples.map((s) => [labelFor(s.sample), s.qc.estimatedRecords, s.qc.parsedRecords, s.qc.passedReads, s.qc.alignedReads, s.qc.lowIdentityReads, s.qc.lowCoverageReads || 0, s.qc.droppedQuality, s.qc.droppedShort, s.qc.droppedN, s.qc.maskedBases || 0, s.qc.trimmedBases || 0, s.qc.malformedRecords, s.qc.pairedReads || 0, s.qc.joinedPairs || 0, s.qc.unjoinedPairs || 0, s.qc.unpairedReads || 0, s.qc.noIndelReads, s.qc.frameshiftIndelReads || 0]),
-      $('copyQcBtn')
-    );
-  }
+  $('copyQcBtn').onclick = () => copyTsv(
+    ['sample', 'parsed', 'passed', 'aligned', 'low_id', 'low_cov', 'low_q', 'short', 'n_drop', 'paired', 'joined', 'no_indel', 'frameshift'],
+    list.map((s) => [labelFor(s.sample), s.qc.parsedRecords, s.qc.passedReads, s.qc.alignedReads, s.qc.lowIdentityReads, s.qc.lowCoverageReads || 0, s.qc.droppedQuality, s.qc.droppedShort, s.qc.droppedN, s.qc.pairedReads || 0, s.qc.joinedPairs || 0, s.qc.noIndelReads, s.qc.frameshiftIndelReads || 0]),
+    $('copyQcBtn')
+  );
 }
 
 function renderMutationTab() {
   const site = currentSite();
-  if (state.mutationFilterSample && !site.samples.some((s) => s.sample === state.mutationFilterSample)) {
-    state.mutationFilterSample = '';
-  }
+  if (state.mutationFilterSample && !site.samples.some((s) => s.sample === state.mutationFilterSample)) state.mutationFilterSample = '';
   const sampleOptions = ['<option value="">All samples</option>', ...site.samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${state.mutationFilterSample === s.sample ? 'selected' : ''}>${escapeHtml(labelFor(s.sample))}</option>`)].join('');
   const targets = site.settings.targets || new Set();
   const filtered = site.mutationRows.filter((row) => {
@@ -2039,41 +2362,88 @@ function renderMutationTab() {
     if (state.mutationTargetOnly && targets.size && !targets.has(row.position)) return false;
     return true;
   });
-
   const isPrimeSite = Boolean(site.settings.primeModel);
   const rows = filtered.slice(0, 1200).map((row) => `
     <tr>
-      <td>${escapeHtml(labelFor(row.sample))}</td>
-      <td>${row.position}</td>
-      <td>${escapeHtml(row.refBase)}</td>
-      <td>${formatInt(row.substitutionReads)}</td>
-      <td>${formatInt(row.deletionReads)}</td>
-      <td>${formatInt(row.insertionReads)}</td>
-      ${isPrimeSite ? `<td>${formatInt(row.intendedEditReads || 0)}</td><td>${formatInt(row.unwantedEditReads || 0)}</td><td>${row.ignoredRegion ? 'yes' : ''}</td>` : ''}
-      <td>${formatInt(row.displayReads)}</td>
-      <td>${formatInt(row.denominator)}</td>
-      <td>${formatPct(row.percent, 3)}%</td>
-      <td>${formatPct(row.expectedEditPercent || 0, 3)}%</td>
+      <td class="sticky-col"><strong>${escapeHtml(labelFor(row.sample))}</strong></td>
+      <td class="num">${row.position}</td>
+      <td class="dna-mono">${escapeHtml(row.refBase)}</td>
+      <td class="num">${formatInt(row.substitutionReads)}</td>
+      <td class="num">${formatInt(row.deletionReads)}</td>
+      <td class="num">${formatInt(row.insertionReads)}</td>
+      ${isPrimeSite ? `<td class="num">${formatInt(row.intendedEditReads || 0)}</td><td class="num">${formatInt(row.unwantedEditReads || 0)}</td>` : ''}
+      <td class="num">${formatInt(row.displayReads)}</td>
+      <td class="num">${formatInt(row.denominator)}</td>
+      <td class="num"><strong>${formatPct(row.percent, 2)}%</strong></td>
     </tr>
   `).join('');
-
   els.tabBody.innerHTML = `
-    <div class="section-toolbar">
-      <div class="btns">
-        <select id="mutSampleFilter" class="toolbar-select">${sampleOptions}</select>
-        <label class="check-field" style="margin:0"><input id="mutTargetOnly" type="checkbox" ${state.mutationTargetOnly ? 'checked' : ''}> Target positions only</label>
+    <div>
+      <div class="section-toolbar">
+        <div class="filter-group">
+          <select id="mutSampleFilter" class="ctrl-select" aria-label="Filter positions by sample">${sampleOptions}</select>
+          <label class="check-row"><input id="mutTargetOnly" type="checkbox" ${state.mutationTargetOnly ? 'checked' : ''}><span>Target positions only</span></label>
+        </div>
+        <span class="scope-note">Showing ${Math.min(filtered.length, 1200)} of ${formatInt(filtered.length)} rows</span>
       </div>
-      <span class="hint" style="margin:0">Showing ${Math.min(filtered.length, 1200)} of ${formatInt(filtered.length)} rows</span>
-    </div>
-    <div class="table-scroll">
-      <table>
-        <thead><tr><th>sample</th><th>pos</th><th>ref</th><th>sub</th><th>del</th><th>ins</th>${isPrimeSite ? '<th>intended</th><th>unwanted</th><th>ignored</th>' : ''}<th>signal</th><th>denom</th><th>%</th><th>expected %</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
+      <div class="table-scroll">
+        <table>
+          <thead><tr>
+            <th class="sticky-col">Sample</th><th class="num">Pos</th><th>Ref</th><th class="num">Sub</th><th class="num">Del</th><th class="num">Ins</th>
+            ${isPrimeSite ? '<th class="num">Intended</th><th class="num">Unwanted</th>' : ''}
+            <th class="num">Signal</th><th class="num">Denom</th><th class="num">%</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
     </div>
   `;
   $('mutSampleFilter').onchange = (e) => { state.mutationFilterSample = e.target.value; renderMutationTab(); };
   $('mutTargetOnly').onchange = (e) => { state.mutationTargetOnly = e.target.checked; renderMutationTab(); };
+}
+
+function classifyAlleleTag(allele, site) {
+  const pm = site.settings.primeModel;
+  if (pm && pm.intendedEdits && pm.intendedEdits.length) {
+    const details = classifyReadPrimeDetails(
+      { items: allele.edits || [], coveredStart: allele.coveredStart, coveredEnd: allele.coveredEnd, nPositions: allele.nPositions || [] },
+      pm,
+      site.reference.length
+    );
+    const out = details ? details.outcome : 'unedited';
+    if (out === 'pureIntended') return '<span class="status-pill good">Pure PE</span>';
+    if (out === 'intendedWithUnwanted') return '<span class="status-pill warn">PE + Unw</span>';
+    if (out === 'partialIntended' || out === 'partialIntendedWithUnwanted') return '<span class="status-pill violet">Partial</span>';
+    if (out === 'unwantedIndel') return '<span class="status-pill bad">Unw Indel</span>';
+    if (out === 'unwantedSub') return '<span class="status-pill muted">Unw Sub</span>';
+    if (out === 'uncovered') return '<span class="status-pill muted">Uncovered</span>';
+    return '<span class="status-pill muted">WT</span>';
+  }
+  if (!allele.edits || !allele.edits.length) return '<span class="status-pill muted">WT</span>';
+  if (allele.hasIndel) return '<span class="status-pill warn">Indel</span>';
+  return '<span class="status-pill info">Sub</span>';
+}
+
+function buildHtmlAlleleStrip(allele, site, range) {
+  const targets = site.settings.targets || new Set();
+  const cells = projectAlleleWindow(allele, site.reference, range);
+  let out = '<span class="allele-strip">';
+  cells.forEach((cell, idx) => {
+    if (idx === 0 && cell.insertionBefore) {
+      const insTxt = cell.insertionBefore.length <= 10 ? `+${cell.insertionBefore}` : `+${cell.insertionBefore.length}bp`;
+      out += `<span class="ab-ins" title="ins${range.start - 1}:${escapeHtml(cell.insertionBefore)}">${escapeHtml(insTxt)}</span>`;
+    }
+    const cls = cell.status === 'sub' ? 'ab-sub' : cell.status === 'del' ? 'ab-del' : cell.status === 'n' ? 'ab-n' : 'ab-wt';
+    const tgtCls = targets.has(cell.pos) ? ' ab-target' : '';
+    const ch = cell.displayBase === ' ' ? '·' : cell.displayBase;
+    out += `<span class="${cls}${tgtCls}" title="Pos ${cell.pos} (Ref ${escapeHtml(cell.refBase)})">${escapeHtml(ch)}</span>`;
+    if (cell.insertionAfter) {
+      const insTxt = cell.insertionAfter.length <= 10 ? `+${cell.insertionAfter}` : `+${cell.insertionAfter.length}bp`;
+      out += `<span class="ab-ins" title="ins${cell.pos}:${escapeHtml(cell.insertionAfter)}">${escapeHtml(insTxt)}</span>`;
+    }
+  });
+  out += '</span>';
+  return out;
 }
 
 function renderAlleleTab() {
@@ -2083,58 +2453,59 @@ function renderAlleleTab() {
     state.selectedSample = samples[0] ? samples[0].sample : '';
   }
   const current = samples.find((s) => s.sample === state.selectedSample);
-  const options = samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${s.sample === state.selectedSample ? 'selected' : ''}>${escapeHtml(labelFor(s.sample))}</option>`).join('');
+  const options = samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${s.sample === state.selectedSample ? 'selected' : ''}>${escapeHtml(labelFor(s.sample))} (${formatInt(s.qc.alignedReads)}x)</option>`).join('');
   const previewSvg = current ? buildAlleleReportSvg(site, current, { labelFor, topN: state.alleleTopN, padding: state.allelePadding }) : '';
+  const range = alleleReportRange(site, state.allelePadding);
 
-  const rows = current ? current.alleles.slice(0, 120).map((row) => `
+  const rows = current ? current.alleles.slice(0, 100).map((row) => `
     <tr>
-      <td class="mono">${escapeHtml(clip(row.sequence, 90))}</td>
-      <td>${formatInt(row.nReads)}<div class="bar"><i style="width:${Math.min(100, row.ratio * 100)}%"></i></div></td>
-      <td>${formatPct(row.ratio * 100, 2)}%</td>
-      <td>${escapeHtml(row.orientation)}</td>
-      <td>${formatPct(row.identity * 100, 1)}%</td>
-      <td class="mono">${escapeHtml(row.editSignature)}</td>
+      <td>${classifyAlleleTag(row, site)}</td>
+      <td>${buildHtmlAlleleStrip(row, site, range)}</td>
+      <td class="num"><strong>${formatPct(row.ratio * 100, 2)}%</strong></td>
+      <td class="num">${formatInt(row.nReads)}</td>
+      <td class="dna-mono">${escapeHtml(clip(row.editSignature || 'WT', 48))}</td>
     </tr>
   `).join('') : '';
 
   els.tabBody.innerHTML = `
-    <div class="section-toolbar">
-      <div class="btns">
-        <select id="alleleSampleSelect" class="toolbar-select">${options}</select>
-        <select id="alleleTopNSelect" class="toolbar-select">
-          <option value="12" ${state.alleleTopN === 12 ? 'selected' : ''}>Top 12 alleles</option>
-          <option value="20" ${state.alleleTopN === 20 ? 'selected' : ''}>Top 20 alleles</option>
-          <option value="30" ${state.alleleTopN === 30 ? 'selected' : ''}>Top 30 alleles</option>
-        </select>
-        <select id="allelePadSelect" class="toolbar-select">
-          <option value="8" ${state.allelePadding === 8 ? 'selected' : ''}>Pad ±8 bp</option>
-          <option value="15" ${state.allelePadding === 15 ? 'selected' : ''}>Pad ±15 bp</option>
-        </select>
+    <div>
+      <div class="section-toolbar">
+        <div class="filter-group">
+          <select id="alleleSampleSelect" class="ctrl-select" aria-label="Select sample for allele spectrum">${options}</select>
+          <select id="alleleTopNSelect" class="ctrl-select" aria-label="Maximum alleles shown">
+            <option value="12" ${state.alleleTopN === 12 ? 'selected' : ''}>Top 12 alleles</option>
+            <option value="20" ${state.alleleTopN === 20 ? 'selected' : ''}>Top 20 alleles</option>
+            <option value="30" ${state.alleleTopN === 30 ? 'selected' : ''}>Top 30 alleles</option>
+          </select>
+          <select id="allelePadSelect" class="ctrl-select" aria-label="Allele window padding">
+            <option value="8" ${state.allelePadding === 8 ? 'selected' : ''}>Window ±8 bp</option>
+            <option value="15" ${state.allelePadding === 15 ? 'selected' : ''}>Window ±15 bp</option>
+          </select>
+        </div>
+        <details class="menu">
+          <summary class="btn compact">${escapeHtml(t('exportMenu'))}</summary>
+          <div class="menu-panel">
+            <button class="menu-item" id="alleleReportSampleBtn" type="button">Allele report SVG</button>
+            <button class="menu-item" id="alleleReportPngBtn" type="button">Allele report PNG</button>
+            <button class="menu-item" id="alleleCsvSampleBtn" type="button">Sample alleles CSV</button>
+          </div>
+        </details>
       </div>
-      <div class="btns">
-        <button class="btn sm green" id="alleleReportSampleBtn" type="button">Report SVG</button>
-        <button class="btn sm green" id="alleleReportPngBtn" type="button">Report PNG</button>
-        <button class="btn sm" id="alleleCsvSampleBtn" type="button">Sample CSV</button>
+      ${previewSvg ? `<div class="svg-preview-box" style="margin-bottom:12px">${previewSvg}</div>` : ''}
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Outcome</th><th>Aligned window (${range.start}-${range.end} bp)</th><th class="num">%</th><th class="num">Reads</th><th>Edits</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
       </div>
-    </div>
-    ${previewSvg ? `<div class="svg-preview-box">${previewSvg}</div>` : ''}
-    <div class="table-scroll">
-      <table>
-        <thead><tr><th>read sequence</th><th>n reads</th><th>ratio</th><th>orientation</th><th>identity</th><th>edit signature</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
     </div>
   `;
 
   $('alleleSampleSelect').onchange = (e) => { state.selectedSample = e.target.value; renderAlleleTab(); };
   $('alleleTopNSelect').onchange = (e) => { state.alleleTopN = Number(e.target.value) || 12; renderAlleleTab(); };
   $('allelePadSelect').onchange = (e) => { state.allelePadding = Number(e.target.value) || 8; renderAlleleTab(); };
-  $('alleleReportSampleBtn').onclick = () => {
-    if (previewSvg && current) download(`allele_report_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.svg`, previewSvg, 'image/svg+xml;charset=utf-8');
-  };
-  $('alleleReportPngBtn').onclick = () => {
-    if (previewSvg && current) exportSvgStringAsPng(previewSvg, `allele_report_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.png`);
-  };
+  $('alleleReportSampleBtn').onclick = () => current && previewSvg && download(`allele_report_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.svg`, previewSvg, 'image/svg+xml;charset=utf-8');
+  $('alleleReportPngBtn').onclick = () => current && previewSvg && exportSvgStringAsPng(previewSvg, `allele_report_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.png`);
   $('alleleCsvSampleBtn').onclick = () => {
     if (!current) return;
     const singleRun = { alleleRows: current.alleles.map((a) => ({ ...a, site: site.siteName })) };
@@ -2145,83 +2516,118 @@ function renderAlleleTab() {
 function renderChartsTab() {
   const site = currentSite();
   const samples = site.samples;
+  const minDepth = Number(site.settings.minDepth) || 0;
   if (!state.selectedSample || !samples.some((s) => s.sample === state.selectedSample)) {
     state.selectedSample = samples[0] ? samples[0].sample : '';
   }
   const current = samples.find((s) => s.sample === state.selectedSample);
   const chartsHasScoped = Boolean(current?.qc?.indelSummary?.hasScopedWindow);
   const scopeKey = (state.indelScope === 'full' || !chartsHasScoped) ? 'full' : 'scoped';
-  const options = samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${s.sample === state.selectedSample ? 'selected' : ''}>${escapeHtml(labelFor(s.sample))}</option>`).join('');
-  const peSummarySvg = buildPrimeOutcomeSummarySvg(site, { labelFor });
+  const options = samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${s.sample === state.selectedSample ? 'selected' : ''}>${escapeHtml(labelFor(s.sample))} (${formatInt(s.qc.alignedReads)}x)</option>`).join('');
+
+  const peSummarySvg = buildPrimeOutcomeSummarySvg(site, {
+    labelFor,
+    minDepth,
+    hideLowDepth: state.hideLowDepth,
+    sortByPure: state.primeChartSortByPure,
+    maxRows: state.primeChartMaxRows
+  });
   const delInsSvg = current ? buildDelInsProfileSvg(site, current, { labelFor, fullRange: scopeKey === 'full' }) : '';
   const baseCompSvg = current ? buildBaseCompositionSvg(site, current, { labelFor }) : '';
   const indelSvg = current ? buildIndelDistributionSvg(site, current, { labelFor, scope: scopeKey }) : '';
 
   const indBucket = current?.qc?.indelSummary ? (current.qc.indelSummary[scopeKey] || current.qc.indelSummary.full) : null;
-  const indScopeName = scopeKey === 'full' ? 'Full amplicon' : (current?.qc?.indelSummary?.scopeLabel || 'Scoped window');
+  const indScopeName = scopeKey === 'full' ? t('scopeFull') : (current?.qc?.indelSummary?.scopeLabel || t('scopeWindow'));
   const renderEventRows = (events, emptyMsg) => (events && events.length
-    ? events.map((ev) => `<tr><td class="mono"><strong>${escapeHtml(ev.label)}</strong>${ev.isIntended ? ' <span class="badge good">Intended</span>' : ''}</td><td>${ev.type === 'deletion' ? `-${ev.length}` : `+${ev.length}`} bp</td><td>${formatInt(ev.reads)}</td><td><strong>${formatPct(ev.pct, 2)}%</strong></td></tr>`).join('')
+    ? events.map((ev) => `<tr><td class="dna-mono"><strong>${escapeHtml(ev.label)}</strong>${ev.isIntended ? ' <span class="status-pill good">Intended</span>' : ''}</td><td class="num">${ev.type === 'deletion' ? `-${ev.length}` : `+${ev.length}`} bp</td><td class="num">${formatInt(ev.reads)}</td><td class="num"><strong>${formatPct(ev.pct, 2)}%</strong></td></tr>`).join('')
     : `<tr><td colspan="4" class="hint">${emptyMsg}</td></tr>`);
 
   els.tabBody.innerHTML = `
     ${peSummarySvg ? `
-    <div class="section-toolbar">
-      <h3>Prime Editing Efficiency Summary</h3>
-      <div class="btns">
-        <button class="btn sm green" id="peSummarySvgBtn" type="button">PE Summary SVG</button>
-        <button class="btn sm green" id="peSummaryPngBtn" type="button">PE Summary PNG</button>
+    <div>
+      <div class="section-toolbar">
+        <h3>${escapeHtml(t('secPeChart'))}</h3>
+        <div class="filter-group">
+          <div class="segmented" role="radiogroup" aria-label="Sort PE chart">
+            <button class="seg-opt ${!state.primeChartSortByPure ? 'active' : ''}" type="button" role="radio" aria-checked="${!state.primeChartSortByPure ? 'true' : 'false'}" data-pe-sort="sample">${escapeHtml(t('sortSample'))}</button>
+            <button class="seg-opt ${state.primeChartSortByPure ? 'active' : ''}" type="button" role="radio" aria-checked="${state.primeChartSortByPure ? 'true' : 'false'}" data-pe-sort="pure">${escapeHtml(t('sortPurePe'))}</button>
+          </div>
+          <label class="check-row"><input id="chartsHideLowCheck" type="checkbox" ${minDepth > 0 && state.hideLowDepth ? 'checked' : ''} ${minDepth <= 0 ? 'disabled' : ''}><span>${escapeHtml(t('hideLowDepth', formatInt(minDepth || 100)))}</span></label>
+          <select id="peMaxRowsSelect" class="ctrl-select" aria-label="Rows shown">
+            <option value="24" ${state.primeChartMaxRows === 24 ? 'selected' : ''}>${escapeHtml(t('showTop24'))}</option>
+            <option value="48" ${state.primeChartMaxRows === 48 ? 'selected' : ''}>${escapeHtml(t('showTop48'))}</option>
+            <option value="0" ${state.primeChartMaxRows === 0 ? 'selected' : ''}>${escapeHtml(t('showAll'))}</option>
+          </select>
+          <details class="menu">
+            <summary class="btn compact">${escapeHtml(t('exportMenu'))}</summary>
+            <div class="menu-panel">
+              <button class="menu-item" id="peSummarySvgBtn" type="button">PE summary SVG</button>
+              <button class="menu-item" id="peSummaryPngBtn" type="button">PE summary PNG</button>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div class="svg-preview-box">${peSummarySvg}</div>
+    </div>` : ''}
+
+    <div>
+      <div class="section-toolbar">
+        <div class="filter-group">
+          <select id="chartsSampleSelect" class="ctrl-select" aria-label="Select sample for charts">${options}</select>
+          <div class="segmented" role="radiogroup" aria-label="Indel chart scope">
+            <button class="seg-opt ${scopeKey === 'scoped' ? 'active' : ''}" type="button" role="radio" aria-checked="${scopeKey === 'scoped' ? 'true' : 'false'}" data-chart-scope="scoped" ${chartsHasScoped ? '' : 'disabled'}>${escapeHtml(t('scopeWindow'))}</button>
+            <button class="seg-opt ${scopeKey === 'full' ? 'active' : ''}" type="button" role="radio" aria-checked="${scopeKey === 'full' ? 'true' : 'false'}" data-chart-scope="full">${escapeHtml(t('scopeFull'))}</button>
+          </div>
+        </div>
+        <details class="menu">
+          <summary class="btn compact">${escapeHtml(t('exportMenu'))}</summary>
+          <div class="menu-panel">
+            <button class="menu-item" id="delInsSvgBtn" type="button">Del/Ins profile SVG</button>
+            <button class="menu-item" id="delInsPngBtn" type="button">Del/Ins profile PNG</button>
+            <div class="menu-divider"></div>
+            <button class="menu-item" id="baseCompSvgBtn" type="button">Base composition SVG</button>
+            <button class="menu-item" id="baseCompPngBtn" type="button">Base composition PNG</button>
+            <div class="menu-divider"></div>
+            <button class="menu-item" id="indelSvgBtn" type="button">Indel distribution SVG</button>
+            <button class="menu-item" id="indelPngBtn" type="button">Indel distribution PNG</button>
+          </div>
+        </details>
+      </div>
+      <div style="display:grid;gap:12px">
+        <div class="svg-preview-box">${delInsSvg || '<p class="hint">No deletion/insertion profile data.</p>'}</div>
+        <div class="svg-preview-box">${baseCompSvg || '<p class="hint">No position data.</p>'}</div>
+        <div class="svg-preview-box">${indelSvg || '<p class="hint">No indel distribution data.</p>'}</div>
       </div>
     </div>
-    <div class="svg-preview-box">${peSummarySvg}</div>` : ''}
-    <div class="section-toolbar">
-      <div class="btns">
-        <select id="chartsSampleSelect" class="toolbar-select">${options}</select>
-        <select id="chartsIndelScope" class="toolbar-select" aria-label="Indel chart scope">
-          <option value="scoped" ${scopeKey === 'scoped' ? 'selected' : ''} ${chartsHasScoped ? '' : 'disabled'}>${chartsHasScoped ? 'Indels: Target / PE window' : 'Indels: Target / PE window (none)'}</option>
-          <option value="full" ${scopeKey === 'full' ? 'selected' : ''}>Indels: Full amplicon</option>
-        </select>
-      </div>
-      <div class="btns">
-        <button class="btn sm green" id="delInsSvgBtn" type="button">Del/Ins SVG</button>
-        <button class="btn sm green" id="delInsPngBtn" type="button">Del/Ins PNG</button>
-        <button class="btn sm green" id="baseCompSvgBtn" type="button">Base Comp SVG</button>
-        <button class="btn sm green" id="baseCompPngBtn" type="button">Base Comp PNG</button>
-        <button class="btn sm green" id="indelSvgBtn" type="button">Indel Dist SVG</button>
-        <button class="btn sm green" id="indelPngBtn" type="button">Indel Dist PNG</button>
-      </div>
-    </div>
-    <div class="svg-preview-box">${delInsSvg || '<p class="hint">No deletion/insertion profile data available.</p>'}</div>
-    <div class="svg-preview-box">${baseCompSvg || '<p class="hint">No position data available.</p>'}</div>
-    <div class="svg-preview-box">${indelSvg || '<p class="hint">No indel distribution data available.</p>'}</div>
+
     ${indBucket ? `
-    <div class="section-toolbar" style="margin-top:12px">
-      <h3>Top Deletion &amp; Insertion Events — ${escapeHtml(labelFor(current.sample))} <span class="badge info">${escapeHtml(indScopeName)}</span></h3>
-      <button class="btn sm" id="copyIndelEventsBtn" type="button">Copy for Excel / Prism</button>
-    </div>
-    <div class="inline-grid">
-      <div class="table-scroll">
-        <table>
-          <thead><tr><th>top deletions</th><th>size</th><th>reads</th><th>% aligned</th></tr></thead>
-          <tbody>${renderEventRows(indBucket.topDeletions, 'No deletions in scope.')}</tbody>
-        </table>
+    <div>
+      <div class="section-toolbar">
+        <h3>${escapeHtml(t('secTopIndelEvents'))} <span class="scope-note">${escapeHtml(labelFor(current.sample))} · ${escapeHtml(indScopeName)}</span></h3>
+        <button class="btn compact" id="copyIndelEventsBtn" type="button">${escapeHtml(t('copyExcel'))}</button>
       </div>
-      <div class="table-scroll">
-        <table>
-          <thead><tr><th>top insertions</th><th>size</th><th>reads</th><th>% aligned</th></tr></thead>
-          <tbody>${renderEventRows(indBucket.topInsertions, 'No insertions in scope.')}</tbody>
-        </table>
+      <div class="inline-2">
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>Top deletions</th><th class="num">Size</th><th class="num">Reads</th><th class="num">%</th></tr></thead>
+            <tbody>${renderEventRows(indBucket.topDeletions, 'No deletions in scope.')}</tbody>
+          </table>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>Top insertions</th><th class="num">Size</th><th class="num">Reads</th><th class="num">%</th></tr></thead>
+            <tbody>${renderEventRows(indBucket.topInsertions, 'No insertions in scope.')}</tbody>
+          </table>
+        </div>
       </div>
     </div>` : ''}
   `;
 
-  if ($('peSummarySvgBtn')) {
-    $('peSummarySvgBtn').onclick = () => peSummarySvg && download(`prime_editing_summary_${safeFileName(site.siteName)}.svg`, peSummarySvg, 'image/svg+xml;charset=utf-8');
-  }
-  if ($('peSummaryPngBtn')) {
-    $('peSummaryPngBtn').onclick = () => peSummarySvg && exportSvgStringAsPng(peSummarySvg, `prime_editing_summary_${safeFileName(site.siteName)}.png`);
-  }
+  if ($('peSummarySvgBtn')) $('peSummarySvgBtn').onclick = () => peSummarySvg && download(`prime_editing_summary_${safeFileName(site.siteName)}.svg`, peSummarySvg, 'image/svg+xml;charset=utf-8');
+  if ($('peSummaryPngBtn')) $('peSummaryPngBtn').onclick = () => peSummarySvg && exportSvgStringAsPng(peSummarySvg, `prime_editing_summary_${safeFileName(site.siteName)}.png`);
+  if ($('chartsHideLowCheck')) $('chartsHideLowCheck').onchange = (e) => { state.hideLowDepth = e.target.checked; renderFigure(); renderChartsTab(); };
+  if ($('peMaxRowsSelect')) $('peMaxRowsSelect').onchange = (e) => { state.primeChartMaxRows = Number(e.target.value) || 0; renderChartsTab(); };
   $('chartsSampleSelect').onchange = (e) => { state.selectedSample = e.target.value; renderChartsTab(); };
-  $('chartsIndelScope').onchange = (e) => { state.indelScope = e.target.value === 'full' ? 'full' : 'scoped'; renderChartsTab(); };
   $('delInsSvgBtn').onclick = () => current && delInsSvg && download(`del_ins_profile_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.svg`, delInsSvg, 'image/svg+xml;charset=utf-8');
   $('delInsPngBtn').onclick = () => current && delInsSvg && exportSvgStringAsPng(delInsSvg, `del_ins_profile_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.png`);
   $('baseCompSvgBtn').onclick = () => current && baseCompSvg && download(`base_composition_${safeFileName(site.siteName)}_${safeFileName(labelFor(current.sample))}.svg`, baseCompSvg, 'image/svg+xml;charset=utf-8');
@@ -2240,13 +2646,35 @@ function renderChartsTab() {
   }
 }
 
+function parseBatchRenameText(rawText, samples) {
+  const lines = String(rawText || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const sampleById = new Map(samples.map((s) => [s.sample.toLowerCase(), s.sample]));
+  const hasTabMap = lines.some((l) => l.includes('\t'));
+  const mapping = new Map();
+  if (hasTabMap) {
+    for (const line of lines) {
+      const [idRaw, ...rest] = line.split('\t');
+      const id = String(idRaw || '').trim().toLowerCase();
+      const lbl = rest.join(' ').trim();
+      if (id && lbl && sampleById.has(id)) {
+        mapping.set(sampleById.get(id), lbl);
+      }
+    }
+    return { mode: 'map', mapping };
+  }
+  samples.forEach((sample, idx) => {
+    if (idx < lines.length && lines[idx]) mapping.set(sample.sample, lines[idx]);
+  });
+  return { mode: 'order', mapping };
+}
+
 function renderSamplesTab() {
   const site = currentSite();
   const rows = site.samples.map((sample) => `
     <div class="sample-editor">
       <div>
         <strong>${escapeHtml(sample.sample)}</strong>
-        <small>${formatInt(sample.qc.alignedReads)} aligned reads · max ${formatPct(sample.maxPercent, 1)}%</small>
+        <small>${formatInt(sample.qc.alignedReads)} aligned · max ${formatPct(sample.maxPercent, 1)}%</small>
       </div>
       <input data-label-sample="${escapeHtml(sample.sample)}" value="${escapeHtml(labelFor(sample.sample))}" aria-label="Label for ${escapeHtml(sample.sample)}">
     </div>
@@ -2254,78 +2682,133 @@ function renderSamplesTab() {
   els.tabBody.innerHTML = `
     <div class="batch-rename-box">
       <div class="section-toolbar" style="margin:0">
-        <h3>Batch Rename from Excel / Text (1 label per line, in sample order)</h3>
-        <button class="btn sm primary" id="applyBatchLabelsBtn" type="button">Apply labels</button>
+        <h3>${escapeHtml(t('batchRenameTitle'))}</h3>
+        <div class="filter-group">
+          <button class="btn compact primary" id="applyBatchLabelsBtn" type="button">${escapeHtml(t('applyLabels'))}</button>
+          <button class="btn compact subtle" id="resetLabelsBtn" type="button">${escapeHtml(t('resetLabels'))}</button>
+        </div>
       </div>
-      <textarea id="batchLabelInput" placeholder="Paste column of sample labels (one per line matching ${site.samples.length} sample(s))..."></textarea>
+      <p class="hint">${escapeHtml(t('batchRenameHint'))} ${escapeHtml(t('labelsKeptNotice'))}</p>
+      <textarea id="batchLabelInput" placeholder="${escapeHtml(t('batchRenamePh'))}"></textarea>
+      <p class="hint accent" id="batchPreviewHint"></p>
     </div>
     <div class="sample-list">${rows}</div>
   `;
+  const inputEl = $('batchLabelInput');
+  const previewEl = $('batchPreviewHint');
+  inputEl.oninput = () => {
+    const res = parseBatchRenameText(inputEl.value, site.samples);
+    previewEl.textContent = res.mapping.size
+      ? `Preview: ${res.mapping.size} / ${site.samples.length} sample(s) matched (${res.mode === 'map' ? 'SampleID->Label map' : 'line order'}).`
+      : '';
+  };
   $('applyBatchLabelsBtn').onclick = () => {
-    const lines = String($('batchLabelInput').value || '').split(/\r?\n/).map((l) => l.trim());
-    let applied = 0;
-    site.samples.forEach((sample, idx) => {
-      if (idx < lines.length && lines[idx]) {
-        state.labels.set(sample.sample, lines[idx]);
-        applied += 1;
-      }
-    });
-    if (applied) {
+    const res = parseBatchRenameText(inputEl.value, site.samples);
+    if (res.mapping.size) {
+      for (const [k, v] of res.mapping.entries()) state.labels.set(k, v);
       syncRunDerivedRows();
       renderSummary();
       renderFigure();
       renderSamplesTab();
-      addLog(`Applied ${applied} batch sample label(s).`, 'ok');
+      addLog(`Applied ${res.mapping.size} sample label(s).`, 'ok');
     }
+  };
+  $('resetLabelsBtn').onclick = () => {
+    site.samples.forEach((s) => state.labels.delete(s.sample));
+    syncRunDerivedRows();
+    renderSummary();
+    renderFigure();
+    renderSamplesTab();
+    addLog('Restored original sample IDs.', 'info');
   };
 }
 
 function renderExportTab() {
   const hasPe = Boolean(currentSite()?.samples?.some((s) => s.qc.primeSummary));
   els.tabBody.innerHTML = `
-    <div class="export-section">
-      <h3>Complete Bundle</h3>
+    <div class="export-group">
+      <h3>${escapeHtml(t('expGroupQuick'))}</h3>
       <div class="export-grid">
-        <button class="btn primary" data-export="zip" type="button">Download All (.zip)</button>
-        <button class="btn" data-export="sample-summary" type="button">Sample summary CSV</button>
-        <button class="btn" data-export="setting-template" type="button">Setting CSV template</button>
+        <button class="export-card-btn primary" data-export="zip" type="button">
+          <strong>Download All (.zip)</strong>
+          <span>Excel-safe UTF-8 CSVs, SVGs, JSON &amp; HTML report</span>
+        </button>
+        <button class="export-card-btn" data-export="sample-summary" type="button">
+          <strong>sample_summary.csv</strong>
+          <span>1 row per sample (BE, PE, indels, Wilson 95% CI)</span>
+        </button>
+        <button class="export-card-btn" id="exportCopyMatrixBtn" type="button">
+          <strong>${escapeHtml(t('copyTargetMatrix'))}</strong>
+          <span>Sample x target position % table to clipboard</span>
+        </button>
       </div>
     </div>
-    <div class="export-section">
-      <h3>Figure Exports</h3>
+
+    <div class="export-group">
+      <h3>${escapeHtml(t('expGroupFigures'))}</h3>
       <div class="export-grid">
-        <button class="btn green" data-export="svg" type="button">Full heatmap SVG</button>
-        <button class="btn green" data-export="png" type="button">Full heatmap PNG</button>
-        <button class="btn green" data-export="visible-png" type="button">Visible viewport PNG</button>
-        ${hasPe ? '<button class="btn green" data-export="prime-svg" type="button">Prime efficiency SVG</button>' : ''}
+        <button class="export-card-btn" data-export="current-svg" type="button"><strong>Heatmap SVG (current view)</strong><span>Honors active window crop &amp; Bg control</span></button>
+        <button class="export-card-btn" data-export="current-png" type="button"><strong>Heatmap PNG (current view)</strong><span>High-DPI crisp PNG of current view</span></button>
+        <button class="export-card-btn" data-export="svg" type="button"><strong>Full-amplicon Heatmap SVG</strong><span>Complete reference sequence vector</span></button>
+        ${hasPe ? '<button class="export-card-btn" data-export="prime-svg" type="button"><strong>Prime Efficiency SVG</strong><span>Stacked pure PE / indel / sub summary with n</span></button>' : ''}
+        <button class="export-card-btn" data-export="html-report" type="button"><strong>Interactive HTML Report</strong><span>Self-contained single-file shareable report</span></button>
       </div>
     </div>
-    <div class="export-section">
-      <h3>Processed Data &amp; Reports</h3>
+
+    <div class="export-group">
+      <h3>${escapeHtml(t('expGroupTables'))}</h3>
       <div class="export-grid">
-        <button class="btn" data-export="mutation" type="button">Position-level CSV</button>
-        <button class="btn" data-export="target" type="button">Target-window CSV</button>
-        <button class="btn" data-export="conversion" type="button">Substitution matrix</button>
-        <button class="btn" data-export="allele" type="button">Allele-spectrum CSV</button>
-        <button class="btn" data-export="indel-events" type="button">Indel events CSV</button>
-        <button class="btn" data-export="legacy-summary" type="button">summary.mutations.csv</button>
-        <button class="btn" data-export="legacy-per-pos" type="button">summary.nonX_per_pos.mutations.csv</button>
-        <button class="btn" data-export="qc" type="button">QC CSV</button>
-        <button class="btn" data-export="summary-json" type="button">Summary JSON</button>
-        <button class="btn" data-export="report" type="button">Methods + QC (.md)</button>
-        <button class="btn" data-export="html-report" type="button">HTML report</button>
+        <button class="export-card-btn" data-export="mutation" type="button"><strong>processed_mutation_table.csv</strong><span>Per-sample per-position base &amp; indel counts</span></button>
+        <button class="export-card-btn" data-export="target" type="button"><strong>target_window_table.csv</strong><span>Target-position filtered rows</span></button>
+        <button class="export-card-btn" data-export="conversion" type="button"><strong>substitution_matrix.csv</strong><span>All 12 base-to-base conversion rates</span></button>
+        <button class="export-card-btn" data-export="allele" type="button"><strong>allele_spectrum_table.csv</strong><span>Unique aligned alleles &amp; edit signatures</span></button>
+        <button class="export-card-btn" data-export="indel-events" type="button"><strong>indel_events_table.csv</strong><span>Top deletion &amp; insertion events</span></button>
+        <button class="export-card-btn" data-export="qc" type="button"><strong>qc_read_counts.csv</strong><span>Full read accounting &amp; PE join stats</span></button>
+        <button class="export-card-btn" data-export="summary-json" type="button"><strong>amplicon_run_summary.json</strong><span>Machine-readable reproducibility ledger</span></button>
+        <button class="export-card-btn" data-export="report" type="button"><strong>Methods + QC (.md)</strong><span>Markdown methods &amp; summary</span></button>
+        <button class="export-card-btn" data-export="setting-template" type="button"><strong>Setting CSV template</strong><span>Multi-site assay configuration template</span></button>
       </div>
     </div>
-    <p class="hint">ZIP archive packages all processed tables, indel events, per-site heatmaps, Prime efficiency SVGs (when active), JSON summary, and Markdown/HTML reports in one download.</p>
+
+    <details class="accordion">
+      <summary><span class="acc-title">${escapeHtml(t('expGroupLegacy'))}</span></summary>
+      <div class="acc-body">
+        <div class="callout warn"><div>${escapeHtml(t('expLegacyWarn'))}</div></div>
+        <div class="export-grid">
+          <button class="export-card-btn" data-export="legacy-summary" type="button"><strong>summary.mutations.csv</strong><span>C/G non-indel substitutions only</span></button>
+          <button class="export-card-btn" data-export="legacy-per-pos" type="button"><strong>summary.nonX_per_pos.mutations.csv</strong><span>Non-indel per-position substitution counts</span></button>
+        </div>
+      </div>
+    </details>
   `;
+  if ($('exportCopyMatrixBtn')) {
+    $('exportCopyMatrixBtn').onclick = () => {
+      const site = currentSite();
+      const minDepth = Number(site.settings.minDepth) || 0;
+      const mat = buildTargetMatrixData(site, labelFor, {
+        minDepth,
+        hideLowDepth: minDepth > 0 && state.hideLowDepth,
+        useExpected: Boolean(site.settings.expectedEdit && site.settings.signalMode === 'expected')
+      });
+      copyTsv(mat.header, mat.rows, $('exportCopyMatrixBtn'));
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Downloads & ZIP Packaging
+// Downloads, UTF-8 BOM Excel Safety & ZIP Packaging
 // ---------------------------------------------------------------------------
 
+function withCsvBom(name, data) {
+  if (typeof data === 'string' && /\.csv$/i.test(name) && !data.startsWith('\uFEFF')) {
+    return '\uFEFF' + data;
+  }
+  return data;
+}
+
 function download(name, data, type) {
-  const blob = data instanceof Blob ? data : new Blob([data], { type: type || 'text/plain;charset=utf-8' });
+  const payload = withCsvBom(name, data);
+  const blob = payload instanceof Blob ? payload : new Blob([payload], { type: type || 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -2336,72 +2819,49 @@ function download(name, data, type) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function exportSvgStringAsPng(svg, filename, fallbackWidth = 1200, fallbackHeight = 800) {
-  const match = svg.match(/<svg[^>]*width="(\d+)"[^>]*height="(\d+)"/);
-  const width = match ? Number(match[1]) : fallbackWidth;
-  const height = match ? Number(match[2]) : fallbackHeight;
-  const target = computePngCanvasSize(width, height, 2);
+function exportSvgStringAsPng(svg, filename) {
+  if (!svg) return;
+  const widthMatch = svg.match(/width="(\d+(?:\.\d+)?)"/);
+  const heightMatch = svg.match(/height="(\d+(?:\.\d+)?)"/);
+  const target = computePngCanvasSize(widthMatch ? Number(widthMatch[1]) : 1200, heightMatch ? Number(heightMatch[1]) : 500, 2);
   const image = new Image();
-  const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
   image.onload = () => {
     const canvas = document.createElement('canvas');
     canvas.width = target.width;
     canvas.height = target.height;
     const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      URL.revokeObjectURL(url);
-      addLog('PNG export failed (canvas unavailable). Export SVG instead.', 'warn');
-      return;
-    }
+    if (!ctx) { URL.revokeObjectURL(url); addLog('PNG export failed (canvas unavailable).', 'warn'); return; }
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
     canvas.toBlob((png) => {
       if (png) download(filename, png, 'image/png');
-      else addLog('PNG export failed (canvas size exceeded browser limits). Export SVG instead.', 'warn');
+      else addLog('PNG conversion failed.', 'warn');
       URL.revokeObjectURL(url);
     }, 'image/png');
   };
-  image.onerror = () => {
-    URL.revokeObjectURL(url);
-    addLog('PNG conversion failed. Export SVG if needed.', 'bad');
-  };
+  image.onerror = () => { URL.revokeObjectURL(url); addLog('PNG conversion failed.', 'bad'); };
   image.src = url;
 }
 
-function requireResults() {
-  if (state.results) return true;
-  addLog('No results are available for export. Run the analysis first.', 'warn');
-  return false;
-}
-
 function exportVisiblePng() {
-  if (!requireResults()) return;
-  const svgElement = els.figureWrap.querySelector('.figure-canvas svg');
   const site = currentSite();
-  const svg = site ? buildSvgFigure(site, {
-    labelFor,
-    sortByMax: state.sortByMax,
-    cropMode: els.cropSelect?.value || 'full',
-    scaleMax: Number(els.scaleSelect?.value ?? 50),
-    controlSample: currentControlSample(site) || undefined
-  }) : '';
-  if (!svgElement || !svg) return;
-  const naturalWidth = Number(svgElement.getAttribute('width')) || 1200;
-  const naturalHeight = Number(svgElement.getAttribute('height')) || 800;
+  if (!site) return;
+  const svgEl = els.figureWrap.querySelector('.figure-canvas svg');
+  const svg = buildSvgFigure(site, currentFigureOptions());
+  if (!svgEl || !svg) return;
   const wrapRect = els.figureWrap.getBoundingClientRect();
-  const svgRect = svgElement.getBoundingClientRect();
+  const svgRect = svgEl.getBoundingClientRect();
+  const naturalWidth = Number(svgEl.getAttribute('width')) || svgRect.width;
+  const naturalHeight = Number(svgEl.getAttribute('height')) || svgRect.height;
   const left = Math.max(wrapRect.left, svgRect.left);
   const top = Math.max(wrapRect.top, svgRect.top);
   const right = Math.min(wrapRect.right, svgRect.right);
   const bottom = Math.min(wrapRect.bottom, svgRect.bottom);
   const visibleW = Math.max(0, right - left);
   const visibleH = Math.max(0, bottom - top);
-  if (!visibleW || !visibleH || !svgRect.width || !svgRect.height) {
-    addLog('No visible heatmap area is available to save.', 'warn');
-    return;
-  }
+  if (!visibleW || !visibleH || !svgRect.width || !svgRect.height) return;
   const sx = Math.max(0, Math.min(naturalWidth - 1, (left - svgRect.left) / svgRect.width * naturalWidth));
   const sy = Math.max(0, Math.min(naturalHeight - 1, (top - svgRect.top) / svgRect.height * naturalHeight));
   const sw = Math.max(1, Math.min(naturalWidth - sx, visibleW / svgRect.width * naturalWidth));
@@ -2414,25 +2874,16 @@ function exportVisiblePng() {
     canvas.width = target.width;
     canvas.height = target.height;
     const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      URL.revokeObjectURL(url);
-      addLog('Visible PNG export failed (canvas unavailable). Export SVG instead.', 'warn');
-      return;
-    }
+    if (!ctx) { URL.revokeObjectURL(url); return; }
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(image, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
     canvas.toBlob((png) => {
       if (png) download('amplicon_mutation_heatmap_visible.png', png, 'image/png');
-      else addLog('Visible PNG export failed. Export SVG instead.', 'warn');
       URL.revokeObjectURL(url);
     }, 'image/png');
-    setStep('export', ['setup', 'files', 'process', 'results']);
   };
-  image.onerror = () => {
-    URL.revokeObjectURL(url);
-    addLog('Visible PNG conversion failed. Export SVG if needed.', 'bad');
-  };
+  image.onerror = () => URL.revokeObjectURL(url);
   image.src = url;
 }
 
@@ -2442,45 +2893,61 @@ function buildAllResultsZipEntries(run) {
     labelFor,
     sortByMax: state.sortByMax,
     cropMode: 'full',
-    scaleMax: Number(els.scaleSelect?.value ?? 50)
+    scaleMax: Number(els.scaleSelect?.value ?? 50),
+    hideLowDepth: state.hideLowDepth
   };
   const sites = getRunSites(run);
-  const usedSvgNames = new Set();
+  const usedNames = new Set();
   const svgEntries = [];
   const primeSvgNames = [];
-  const allocSvgName = (baseName) => {
+  const allocName = (baseName) => {
     let fileName = baseName;
-    if (usedSvgNames.has(fileName.toLowerCase())) {
+    if (usedNames.has(fileName.toLowerCase())) {
       let c = 2;
-      const stem = fileName.slice(0, -4);
-      while (usedSvgNames.has(`${stem}_${c}.svg`.toLowerCase())) c += 1;
-      fileName = `${stem}_${c}.svg`;
+      const dot = fileName.lastIndexOf('.');
+      const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
+      const ext = dot > 0 ? fileName.slice(dot) : '';
+      while (usedNames.has(`${stem}_${c}${ext}`.toLowerCase())) c += 1;
+      fileName = `${stem}_${c}${ext}`;
     }
-    usedSvgNames.add(fileName.toLowerCase());
+    usedNames.add(fileName.toLowerCase());
     return fileName;
   };
+
   sites.forEach((site) => {
     const svg = buildSvgFigure(site, { ...figOpts, controlSample: currentControlSample(site) || undefined });
     if (svg) {
-      const fileName = allocSvgName(sites.length > 1 ? `amplicon_mutation_heatmap_${safeFileName(site.siteName)}.svg` : 'amplicon_mutation_heatmap.svg');
-      svgEntries.push({ name: fileName, data: svg });
+      svgEntries.push({ name: allocName(sites.length > 1 ? `amplicon_mutation_heatmap_${safeFileName(site.siteName)}.svg` : 'amplicon_mutation_heatmap.svg'), data: svg });
     }
-    const peSvg = buildPrimeOutcomeSummarySvg(site, { labelFor });
+    const peSvg = buildPrimeOutcomeSummarySvg(site, { labelFor, minDepth: site.settings.minDepth, hideLowDepth: state.hideLowDepth });
     if (peSvg) {
-      const peFileName = allocSvgName(sites.length > 1 ? `prime_editing_summary_${safeFileName(site.siteName)}.svg` : 'prime_editing_summary.svg');
+      const peFileName = allocName(sites.length > 1 ? `prime_editing_summary_${safeFileName(site.siteName)}.svg` : 'prime_editing_summary.svg');
       primeSvgNames.push(peFileName);
       svgEntries.push({ name: peFileName, data: peSvg });
     }
   });
+
+  const perSiteLegacyEntries = [];
+  if (sites.length > 1 && new Set(sites.map((s) => s.reference)).size > 1) {
+    sites.forEach((site) => {
+      perSiteLegacyEntries.push({
+        name: allocName(`summary.nonX_per_pos.mutations_${safeFileName(site.siteName)}.csv`),
+        data: withCsvBom('x.csv', buildLegacyPerPositionMutationCsv({ sites: [site] }))
+      });
+    });
+  }
+
   const figureSvgs = svgEntries.filter((e) => !primeSvgNames.includes(e.name)).map((e) => e.name);
   const summaryOutputs = {
-    figureSvg: figureSvgs[0] || 'amplicon_mutation_heatmap.svg',
+    figureSvg: figureSvgs[0] || null,
     figureSvgs,
     indelEventsTable: 'indel_events_table.csv',
     figurePng: null
   };
   if (primeSvgNames.length) summaryOutputs.primeSummarySvgs = primeSvgNames;
-  const entries = [
+  if (perSiteLegacyEntries.length) summaryOutputs.legacyPerPositionBySite = perSiteLegacyEntries.map((e) => e.name);
+
+  const rawEntries = [
     { name: 'sample_summary.csv', data: buildSampleSummaryCsv(run, labelFor) },
     { name: 'processed_mutation_table.csv', data: buildMutationCsv(run, labelFor) },
     { name: 'target_window_table.csv', data: buildTargetCsv(run, labelFor) },
@@ -2489,13 +2956,14 @@ function buildAllResultsZipEntries(run) {
     { name: 'indel_events_table.csv', data: buildIndelEventsCsv(run, labelFor, state.indelScope) },
     { name: 'summary.mutations.csv', data: buildLegacyMutationSummaryCsv(run) },
     { name: 'summary.nonX_per_pos.mutations.csv', data: buildLegacyPerPositionMutationCsv(run) },
+    ...perSiteLegacyEntries,
     { name: 'qc_read_counts.csv', data: buildQcCsv(run, labelFor) },
     { name: 'amplicon_run_summary.json', data: buildSummaryJson(run, active, labelFor, { outputs: summaryOutputs, indelScope: state.indelScope }) },
     { name: 'amplicon_run_report.md', data: buildReport(run, active, labelFor, { indelScope: state.indelScope }) },
     { name: 'amplicon_run_report.html', data: buildHtmlReport(run, active, { ...figOpts, controlSample: currentControlSample(active) || undefined, indelScope: state.indelScope }) },
     ...svgEntries
   ];
-  return entries;
+  return rawEntries.map((entry) => ({ name: entry.name, data: withCsvBom(entry.name, entry.data) }));
 }
 
 function exportByKind(kind) {
@@ -2504,33 +2972,36 @@ function exportByKind(kind) {
     addLog('Setting CSV template downloaded.', 'ok');
     return;
   }
-  if (!requireResults()) return;
+  if (!state.results) {
+    addLog('Run an analysis first before exporting.', 'warn');
+    return;
+  }
   const run = state.results;
   const active = currentSite();
-  const figOpts = {
-    labelFor,
-    sortByMax: state.sortByMax,
-    cropMode: els.cropSelect?.value || 'full',
-    scaleMax: Number(els.scaleSelect?.value ?? 50),
-    controlSample: currentControlSample(active) || undefined
-  };
-  const fullFigOpts = { ...figOpts, cropMode: 'full' };
+  const curFigOpts = currentFigureOptions();
+  const fullFigOpts = currentFigureOptions('full');
 
   if (kind === 'zip') {
     const zipBytes = buildZipBytes(buildAllResultsZipEntries(run));
     const zipName = `${safeFileName(run.runName || 'amplicon_results')}_bundle.zip`;
     download(zipName, new Blob([zipBytes], { type: 'application/zip' }), 'application/zip');
-    addLog(`Downloaded complete bundle: ${zipName} (${formatBytes(zipBytes.length)}).`, 'ok');
-  } else if (kind === 'svg') {
+    addLog(`Downloaded ${zipName} (${formatBytes(zipBytes.length)}).`, 'ok');
+  } else if (kind === 'current-svg') {
+    const svg = buildSvgFigure(active, curFigOpts);
+    if (svg) download('amplicon_mutation_heatmap_view.svg', svg, 'image/svg+xml;charset=utf-8');
+  } else if (kind === 'current-png') {
+    const svg = buildSvgFigure(active, curFigOpts);
+    if (svg) exportSvgStringAsPng(svg, 'amplicon_mutation_heatmap_view.png');
+  } else if (kind === 'svg' || kind === 'full-svg') {
     const svg = buildSvgFigure(active, fullFigOpts);
     if (svg) download('amplicon_mutation_heatmap.svg', svg, 'image/svg+xml;charset=utf-8');
-  } else if (kind === 'png') {
+  } else if (kind === 'png' || kind === 'full-png') {
     const svg = buildSvgFigure(active, fullFigOpts);
     if (svg) exportSvgStringAsPng(svg, 'amplicon_mutation_heatmap.png');
   } else if (kind === 'visible-png') {
     exportVisiblePng();
   } else if (kind === 'prime-svg') {
-    const svg = buildPrimeOutcomeSummarySvg(active, { labelFor });
+    const svg = buildPrimeOutcomeSummarySvg(active, { labelFor, minDepth: active.settings.minDepth, hideLowDepth: state.hideLowDepth, sortByPure: state.primeChartSortByPure, maxRows: state.primeChartMaxRows });
     if (svg) download(`prime_editing_summary_${safeFileName(active.siteName)}.svg`, svg, 'image/svg+xml;charset=utf-8');
   } else if (kind === 'sample-summary') {
     download('sample_summary.csv', buildSampleSummaryCsv(run, labelFor), 'text/csv;charset=utf-8');
@@ -2555,13 +3026,12 @@ function exportByKind(kind) {
   } else if (kind === 'report') {
     download('amplicon_run_report.md', buildReport(run, active, labelFor, { indelScope: state.indelScope }), 'text/markdown;charset=utf-8');
   } else if (kind === 'html-report') {
-    download('amplicon_run_report.html', buildHtmlReport(run, active, { ...figOpts, indelScope: state.indelScope }), 'text/html;charset=utf-8');
+    download('amplicon_run_report.html', buildHtmlReport(run, active, { ...fullFigOpts, indelScope: state.indelScope }), 'text/html;charset=utf-8');
   }
-  setStep('export', ['setup', 'files', 'process', 'results']);
 }
 
 // ---------------------------------------------------------------------------
-// Demo, Benchmark, Reset & Event Binding
+// Examples (Base Edit Demo, Prime Indel Demo, EMX1 Benchmark) & Reset
 // ---------------------------------------------------------------------------
 
 function pseudoRandom(seed) {
@@ -2586,7 +3056,34 @@ function makeDemoFastq(sample) {
   return lines.join('\n') + '\n';
 }
 
-function loadDemo() {
+function makePrimeDemoFastq(sample, ref, edited) {
+  const lines = [];
+  const delIdx = ref.indexOf('AGCACGTGATGGCAG') + 6; // 0-based index 121 (pos 122-126 = TGATG)
+  const scafIns = 'CATCTTGCACCGAGTCGGTGC';
+  for (let i = 0; i < sample.reads; i += 1) {
+    const r = pseudoRandom(i * 19 + sample.seed);
+    let seq = ref;
+    let snpIdx = 130; // pos 131 (G) in WT
+    if (r < sample.pureRate) {
+      seq = edited;
+      snpIdx = 125; // shifted -5 bp
+    } else if (r < sample.pureRate + sample.scafRate) {
+      seq = ref.slice(0, delIdx) + scafIns + ref.slice(delIdx + 5);
+      snpIdx = 130 + (scafIns.length - 5); // shifted +16 bp
+    } else if (r < sample.pureRate + sample.scafRate + sample.unwDelRate) {
+      seq = ref.slice(0, delIdx - 2) + ref.slice(delIdx + 8);
+      snpIdx = 130 - 10; // shifted -10 bp
+    }
+    // Simulate endogenous heterozygous SNP ~20% at WT pos 131 (G>A) inside PE window
+    if (pseudoRandom(i * 31 + sample.seed + 7) < 0.21 && snpIdx >= 0 && snpIdx < seq.length && seq[snpIdx] === 'G') {
+      seq = replaceAt(seq, snpIdx, 'A');
+    }
+    lines.push(`@${sample.name}_${i}`, seq, '+', 'I'.repeat(seq.length));
+  }
+  return lines.join('\n') + '\n';
+}
+
+function loadDemo({ autoRun = false } = {}) {
   if (state.processing) return;
   const samples = [
     { name: 'control_R1.fastq', edit16: 0.01, edit19: 0.01, indel: 0.005, reads: 260 },
@@ -2596,9 +3093,12 @@ function loadDemo() {
   ];
   state.files = samples.map((s) => new File([makeDemoFastq(s)], s.name, { type: 'text/plain' }));
   state.results = null;
+  state.searchQuery = '';
+  state.hideLowDepth = false;
+  state.pinnedControlBySite.clear();
+  state.lastRunSec = '';
   state.importedExtraSites = [];
   state.importedPrimaryRange = null;
-  state.labels.clear();
   state.controlSampleBySite.clear();
   els.runName.value = 'Demo base editing run';
   els.siteName.value = 'Primary site';
@@ -2607,34 +3107,67 @@ function loadDemo() {
   els.targets.dataset.manualOverride = '';
   els.siteManifest.value = '';
   els.minDepth.value = '100';
-  els.minQ.value = '20';
-  els.minBaseQ.value = '0';
-  if (els.trimQ) els.trimQ.value = '0';
-  els.minLen.value = '30';
   els.readLimit.value = '';
-  els.minIdentity.value = '80';
-  els.minCoverage.value = '70';
-  els.sampleStart.value = '';
-  els.sampleEnd.value = '';
-  els.expectedSampleCount.value = '4';
-  els.signalMode.value = 'all';
   els.expectedEdit.value = '';
-  els.assayType.value = 'custom';
+  setAssayTypeUi('custom');
+  els.signalMode.value = 'all';
   syncSignalModeOptions('custom');
-  renderAssayFields();
+  updateAdvSummaryMeta();
   renderFiles();
   renderSummary();
-  renderGuardrails();
+  renderDiagnostics();
   renderFigure();
   renderTab();
-  addLog('Example FASTQ data loaded. Click Run analysis to generate the figure.', 'ok');
-  setStep('files', ['setup']);
+  addLog('Base editing demo loaded (4 samples).', 'ok');
+  if (autoRun) runAnalysis();
 }
 
-async function loadPublicBenchmark() {
+function loadPrimeDemo({ autoRun = false } = {}) {
+  if (state.processing) return;
+  const edited = PRIME_DEMO_REF.replace('AGCACGTGATGGCAG', 'AGCACGGCAG');
+  const specs = [
+    { name: 'HEK3_WT_Ctrl.fastq', pureRate: 0.0, scafRate: 0.0, unwDelRate: 0.01, reads: 400, seed: 11 },
+    { name: 'HEK3_PE2_Rep1.fastq', pureRate: 0.28, scafRate: 0.03, unwDelRate: 0.02, reads: 450, seed: 23 },
+    { name: 'HEK3_PEmax_MSH6SB.fastq', pureRate: 0.54, scafRate: 0.04, unwDelRate: 0.03, reads: 500, seed: 37 },
+    { name: 'HEK3_LowDepth_Well.fastq', pureRate: 0.80, scafRate: 0.0, unwDelRate: 0.0, reads: 25, seed: 51 }
+  ];
+  state.files = specs.map((s) => new File([makePrimeDemoFastq(s, PRIME_DEMO_REF, edited)], s.name, { type: 'text/plain' }));
+  state.results = null;
+  state.searchQuery = '';
+  state.hideLowDepth = false;
+  state.pinnedControlBySite.clear();
+  state.lastRunSec = '';
+  state.importedExtraSites = [];
+  state.importedPrimaryRange = null;
+  state.controlSampleBySite.clear();
+  els.runName.value = 'HEK3 -5bp Prime Editing Demo';
+  els.siteName.value = 'HEK3_Del5';
+  els.referenceSeq.value = PRIME_DEMO_REF;
+  els.targets.value = '';
+  els.targets.dataset.manualOverride = '';
+  els.siteManifest.value = '';
+  els.minDepth.value = '100';
+  els.readLimit.value = '';
+  setAssayTypeUi('prime');
+  $('primeEditedSeq').value = edited;
+  $('primeWindow').value = '15';
+  $('primeIgnore').value = '';
+  $('primeScaffold').value = SPCAS9_WT_SCAFFOLD;
+  els.signalMode.value = 'intended';
+  syncSignalModeOptions('prime');
+  updateAdvSummaryMeta();
+  renderFiles();
+  renderSummary();
+  renderDiagnostics();
+  renderFigure();
+  renderTab();
+  addLog('Prime Editing -5 bp demo loaded (includes endogenous SNP & low-depth well).', 'ok');
+  if (autoRun) runAnalysis();
+}
+
+async function loadPublicBenchmark({ autoRun = false } = {}) {
   if (state.processing) return;
   try {
-    els.publicBenchmarkBtn.disabled = true;
     addLog('Loading EMX1 public benchmark FASTQ fixture...', 'info');
     const response = await fetch(PUBLIC_BENCHMARK.fastqPath);
     if (!response.ok) throw new Error(`Could not load ${PUBLIC_BENCHMARK.fastqPath}.`);
@@ -2645,10 +3178,13 @@ async function loadPublicBenchmark() {
     }
     state.files = [new File([buffer], 'emx1_base_editor.fastq.gz', { type: 'application/gzip' })];
     state.results = null;
+    state.searchQuery = '';
+    state.hideLowDepth = false;
+    state.lastRunSec = '';
     state.importedExtraSites = [];
     state.importedPrimaryRange = null;
-    state.labels.clear();
     state.controlSampleBySite.clear();
+    state.pinnedControlBySite.clear();
     els.runName.value = PUBLIC_BENCHMARK.name;
     els.siteName.value = 'EMX1';
     els.referenceSeq.value = PUBLIC_BENCHMARK.reference;
@@ -2656,37 +3192,24 @@ async function loadPublicBenchmark() {
     els.targets.dataset.manualOverride = '';
     els.siteManifest.value = '';
     els.minDepth.value = '100';
-    els.minQ.value = '20';
-    els.minBaseQ.value = '0';
-    if (els.trimQ) els.trimQ.value = '0';
-    els.minLen.value = '30';
     els.readLimit.value = '25000';
-    els.minIdentity.value = '80';
-    els.minCoverage.value = '70';
-    els.sampleStart.value = '';
-    els.sampleEnd.value = '';
-    els.expectedSampleCount.value = '1';
-    els.signalMode.value = 'substitution';
     els.expectedEdit.value = PUBLIC_BENCHMARK.expectedEdit;
-    els.assayType.value = 'cas';
-    syncSignalModeOptions('cas');
-    renderAssayFields();
+    setAssayTypeUi('cas');
     $('casSpacer').value = PUBLIC_BENCHMARK.spacer;
     $('casPam').value = PUBLIC_BENCHMARK.pam;
     $('casWindow').value = PUBLIC_BENCHMARK.spacerWindow;
-    els.dropN.checked = true;
-    els.autoPair.checked = true;
+    els.signalMode.value = 'substitution';
+    syncSignalModeOptions('cas');
+    updateAdvSummaryMeta();
     renderFiles();
     renderSummary();
-    renderGuardrails();
+    renderDiagnostics();
     renderFigure();
     renderTab();
-    addLog('Benchmark loaded (25,000 EMX1 reads). Click Run analysis.', 'ok');
-    setStep('files', ['setup']);
+    addLog('EMX1 benchmark loaded (25,000 reads).', 'ok');
+    if (autoRun) runAnalysis();
   } catch (error) {
     addLog(error.message || String(error), 'bad');
-  } finally {
-    els.publicBenchmarkBtn.disabled = false;
   }
 }
 
@@ -2697,19 +3220,27 @@ function clearRun() {
   clearTimeout(autosaveTimer);
   state.files = [];
   state.results = null;
+  state.searchQuery = '';
+  state.hideLowDepth = false;
+  state.pinnedControlBySite.clear();
+  state.lastRunSec = '';
   state.importedExtraSites = [];
   state.importedPrimaryRange = null;
   state.labels.clear();
   state.controlSampleBySite.clear();
+  state.pinnedControlBySite.clear();
   state.selectedSample = '';
   state.selectedSiteId = '';
   state.inspectedCell = null;
   state.sortByMax = false;
+  state.lastRunSec = '';
+  state.searchQuery = '';
+  state.hideLowDepth = false;
   state.indelScope = 'scoped';
   state.lastRulerClickPos = null;
   state.mutationFilterSample = '';
   state.mutationTargetOnly = false;
-  state.figureView = { scale: 1, fit: false, dragging: false, dragX: 0, dragY: 0, scrollLeft: 0, scrollTop: 0 };
+  state.figureView = { scale: 1, fit: true, dragging: false, dragX: 0, dragY: 0, scrollLeft: 0, scrollTop: 0 };
   state.log = [];
   els.runName.value = 'Amplicon analysis run';
   els.siteName.value = 'Primary site';
@@ -2719,12 +3250,12 @@ function clearRun() {
   els.siteManifest.value = '';
   if (els.presetSelect) els.presetSelect.value = '';
   if (els.routingMode) els.routingMode.value = 'auto';
-  if (els.cropSelect) els.cropSelect.value = 'full';
+  setCropModeUi('target20');
   if (els.scaleSelect) els.scaleSelect.value = '50';
   els.minDepth.value = '100';
   els.minQ.value = '20';
   els.minBaseQ.value = '0';
-  if (els.trimQ) els.trimQ.value = '0';
+  els.trimQ.value = '0';
   els.minLen.value = '30';
   els.readLimit.value = '';
   els.minIdentity.value = '80';
@@ -2732,20 +3263,17 @@ function clearRun() {
   els.sampleStart.value = '';
   els.sampleEnd.value = '';
   els.expectedSampleCount.value = '';
-  els.signalMode.value = 'all';
   els.expectedEdit.value = '';
-  els.assayType.value = 'custom';
+  setAssayTypeUi('custom');
+  els.signalMode.value = 'all';
   els.dropN.checked = true;
   els.autoPair.checked = true;
   syncSignalModeOptions('custom');
-  renderAssayFields();
-  syncControlSelect();
-  setRunBadge('ready', '');
-  setProgress(0, 'Add FASTQ files, then run the analysis.');
-  setStep('setup', []);
+  setProgress(0, '', '', false);
+  updateAdvSummaryMeta();
   renderFiles();
   renderSummary();
-  renderGuardrails();
+  renderDiagnostics();
   renderFigure();
   renderTab();
   renderLog();
@@ -2778,34 +3306,166 @@ function copySettings() {
   navigator.clipboard?.writeText(text).then(() => addLog('Settings JSON copied to clipboard.', 'ok')).catch(() => addLog('Clipboard copy failed.', 'warn'));
 }
 
+// ---------------------------------------------------------------------------
+// Event Binding & Initialization
+// ---------------------------------------------------------------------------
+
+function closeAllMenus(exceptEl = null) {
+  document.querySelectorAll('details.menu[open]').forEach((m) => {
+    if (m !== exceptEl) m.open = false;
+  });
+}
+
 function bindEvents() {
+  // Language toggle
+  els.langSwitch.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-lang]');
+    if (!btn) return;
+    state.lang = btn.dataset.lang === 'ko' ? 'ko' : 'en';
+    saveLang(state.lang);
+    applyLanguage();
+  });
+
+  // Topbar examples selector & ZIP
+  els.exampleSelect.onchange = () => {
+    const val = els.exampleSelect.value;
+    els.exampleSelect.value = '';
+    if (val === 'base') loadDemo({ autoRun: true });
+    else if (val === 'prime') loadPrimeDemo({ autoRun: true });
+    else if (val === 'benchmark') loadPublicBenchmark({ autoRun: true });
+  };
+  els.topZipBtn.onclick = () => exportByKind('zip');
+
+  // Welcome quick-start actions
+  $('welcomeBaseDemoBtn').onclick = () => loadDemo({ autoRun: true });
+  $('welcomePrimeDemoBtn').onclick = () => loadPrimeDemo({ autoRun: true });
+  $('welcomeBenchmarkBtn').onclick = () => loadPublicBenchmark({ autoRun: true });
+
+  // Mobile switcher
+  els.mobSetupBtn.onclick = () => setMobilePane('setup');
+  els.mobResultsBtn.onclick = () => setMobilePane('results');
+
+  // Assay segmented control
+  els.assaySegment.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-assay]');
+    if (!btn) return;
+    const nextType = btn.dataset.assay;
+    if (nextType === els.assayType.value) return;
+    els.targets.dataset.manualOverride = '';
+    if (['cas', 'tale', 'prime'].includes(nextType)) els.targets.value = '';
+    setAssayTypeUi(nextType);
+    syncSignalModeOptions(nextType);
+    if (nextType === 'prime' && !['intended', 'unwanted'].includes(els.signalMode.value)) {
+      els.signalMode.value = 'intended';
+    }
+    onLiveTargetUpdate();
+  });
+
+  // Sync hidden #assayType change (for external scripts / automation)
+  els.assayType.onchange = () => {
+    const nextType = els.assayType.value;
+    els.targets.dataset.manualOverride = '';
+    if (['cas', 'tale', 'prime'].includes(nextType)) els.targets.value = '';
+    setAssayTypeUi(nextType);
+    syncSignalModeOptions(nextType);
+    if (nextType === 'prime' && !['intended', 'unwanted'].includes(els.signalMode.value)) {
+      els.signalMode.value = 'intended';
+    }
+    onLiveTargetUpdate();
+  };
+
+  // Expanded Ruler modal with keyboard focus move, trap, and restore
+  const closeRulerModal = () => {
+    if (!els.rulerModal.classList.contains('open')) return;
+    els.rulerModal.classList.remove('open');
+    $('expandRulerBtn')?.focus();
+  };
+  $('expandRulerBtn').onclick = () => {
+    els.rulerModal.classList.add('open');
+    renderRefRuler();
+    $('closeRulerModalBtn')?.focus();
+  };
+  $('closeRulerModalBtn').onclick = closeRulerModal;
+  els.rulerModal.addEventListener('click', (e) => {
+    if (e.target === els.rulerModal) closeRulerModal();
+    const cell = e.target.closest('[data-ruler-pos]');
+    if (cell) handleRulerClick(Number(cell.dataset.rulerPos), e.shiftKey);
+  });
+  els.rulerModal.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') {
+      const focusables = Array.from(els.rulerModal.querySelectorAll('button, [tabindex="0"]'));
+      if (focusables.length) {
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+      return;
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      const cell = e.target.closest('[data-ruler-pos]');
+      if (cell) { e.preventDefault(); handleRulerClick(Number(cell.dataset.rulerPos), e.shiftKey); }
+    }
+  });
+
+  // File actions & collapsible list
   $('pickBtn').onclick = () => els.fileInput.click();
   $('folderBtn').onclick = () => els.folderInput.click();
-  $('clearFilesBtn').onclick = () => {
+  $('settingCsvBtn').onclick = () => els.settingCsvInput.click();
+  els.settingTemplateBtn.onclick = () => exportByKind('setting-template');
+  els.clearFilesBtn.onclick = () => {
     if (state.processing) return;
     state.files = [];
     renderFiles();
     renderSummary();
   };
-  $('settingCsvBtn').onclick = () => els.settingCsvInput.click();
-  els.settingTemplateBtn.onclick = () => exportByKind('setting-template');
+  els.toggleFileListBtn.onclick = () => {
+    state.fileListOpen = !state.fileListOpen;
+    renderFiles();
+  };
   els.settingCsvInput.onchange = async (e) => {
     const f = e.target.files?.[0];
     if (f) await importSettingCsvFile(f);
     e.target.value = '';
   };
-
   els.fileInput.onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
   els.folderInput.onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
-  $('demoBtn').onclick = loadDemo;
-  $('publicBenchmarkBtn').onclick = loadPublicBenchmark;
+
+  // Preflight drawer & Run/Cancel
+  els.preflightTrigger.onclick = () => setDrawerOpen(!state.drawerOpen);
+  $('closeDrawerBtn').onclick = () => setDrawerOpen(false);
   $('clearBtn').onclick = clearRun;
-  $('runBtn').onclick = runAnalysis;
-  $('cancelBtn').onclick = () => {
+  els.runBtn.onclick = runAnalysis;
+  els.cancelBtn.onclick = () => {
     state.cancelRequested = true;
     if (state.activeWorker) state.activeWorker.postMessage({ type: 'cancel' });
     addLog('Cancellation requested...', 'warn');
   };
+
+  // Global keyboard shortcuts (Ctrl/Cmd+Enter runs; Esc closes modals/menus/drawer)
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      runAnalysis();
+    } else if (e.key === 'Escape') {
+      const hadModal = els.rulerModal.classList.contains('open');
+      const hadDrawer = state.drawerOpen;
+      els.rulerModal.classList.remove('open');
+      setDrawerOpen(false);
+      closeAllMenus();
+      if (hadModal) $('expandRulerBtn')?.focus();
+      else if (hadDrawer) els.preflightTrigger?.focus();
+    }
+  });
+
+  // Click-outside closes open menus
+  document.addEventListener('click', (e) => {
+    const openMenu = e.target.closest('details.menu');
+    closeAllMenus(openMenu);
+    if (state.drawerOpen && !e.target.closest('#preflightDrawer') && !e.target.closest('#preflightTrigger')) {
+      setDrawerOpen(false);
+    }
+  });
 
   // Presets
   els.savePresetBtn.onclick = () => {
@@ -2817,13 +3477,12 @@ function bindEvents() {
     savePresetsToStorage(presets);
     renderPresetSelect();
     els.presetSelect.value = clean;
-    addLog(`Saved site preset "${clean}".`, 'ok');
+    addLog(`Saved preset "${clean}".`, 'ok');
   };
   els.deletePresetBtn.onclick = () => {
     const name = els.presetSelect.value;
     if (!name) return;
-    const presets = loadPresetsFromStorage().filter((p) => p.name !== name);
-    savePresetsToStorage(presets);
+    savePresetsToStorage(loadPresetsFromStorage().filter((p) => p.name !== name));
     renderPresetSelect();
     addLog(`Deleted preset "${name}".`, 'info');
   };
@@ -2836,12 +3495,10 @@ function bindEvents() {
       if (state.results && normalizeSeq(els.referenceSeq.value) !== state.results.sites?.[0]?.reference) {
         state.results = null;
         state.inspectedCell = null;
-        state.selectedSample = '';
-        state.selectedSiteId = '';
       }
       renderFiles();
       renderSummary();
-      renderGuardrails();
+      renderDiagnostics();
       renderFigure();
       renderTab();
       scheduleAutosave();
@@ -2849,34 +3506,90 @@ function bindEvents() {
     }
   };
 
-  // Interactive ruler
+  // Interactive ruler clicks & keyboard activation
   els.refRuler.addEventListener('click', (event) => {
     const cell = event.target.closest('[data-ruler-pos]');
-    if (!cell) return;
-    const pos = Number(cell.dataset.rulerPos);
-    if (pos) handleRulerClick(pos, event.shiftKey);
+    if (cell) handleRulerClick(Number(cell.dataset.rulerPos), event.shiftKey);
+  });
+  els.refRuler.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const cell = event.target.closest('[data-ruler-pos]');
+    if (cell) {
+      event.preventDefault();
+      handleRulerClick(Number(cell.dataset.rulerPos), event.shiftKey);
+    }
   });
 
-  // Heatmap toolbar & Cell inspector click
-  $('sortBtn').onclick = () => { state.sortByMax = !state.sortByMax; renderFigure(); };
-  els.cropSelect.onchange = renderFigure;
+  // Assay field changes + 1-click pegRNA scaffold presets
+  els.assayFields.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-scaffold-preset]');
+    if (!btn) return;
+    const scafEl = $('primeScaffold');
+    if (!scafEl) return;
+    const kind = btn.dataset.scaffoldPreset;
+    if (kind === 'wt') scafEl.value = SPCAS9_WT_SCAFFOLD;
+    else if (kind === 'fe') scafEl.value = SPCAS9_FE_SCAFFOLD;
+    else scafEl.value = '';
+    onLiveTargetUpdate();
+  });
+
+  const onAssayFieldChange = (e) => {
+    // Only auto-clear targets for Cas/Prime edits (never wipe manual TALE targets unexpectedly!)
+    if (e.target && ['casSpacer', 'casPam', 'casWindow', 'primeEditedSeq', 'primeEdits'].includes(e.target.id)) {
+      els.targets.dataset.manualOverride = '';
+      els.targets.value = '';
+      syncAssayChrome();
+    }
+    onLiveTargetUpdate();
+  };
+  els.assayFields.addEventListener('input', onAssayFieldChange);
+  els.assayFields.addEventListener('change', onAssayFieldChange);
+  els.referenceSeq.oninput = onLiveTargetUpdate;
+  els.targets.oninput = () => {
+    els.targets.dataset.manualOverride = els.targets.value.trim() ? '1' : '';
+    syncAssayChrome();
+    onLiveTargetUpdate();
+  };
+  els.minDepth.oninput = () => { updateAdvSummaryMeta(); onLiveTargetUpdate(); };
+
+  // Diagnostic 1-click SNP masking
+  els.diagnosticStack.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mask-pos]');
+    if (btn) maskEndogenousPosition(Number(btn.dataset.maskPos));
+  });
+
+  // Heatmap toolbar controls
+  els.cropSegment.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-crop]');
+    if (!btn) return;
+    setCropModeUi(btn.dataset.crop);
+    renderFigure();
+  });
+  els.cropSelect.onchange = () => { setCropModeUi(els.cropSelect.value); renderFigure(); };
   els.scaleSelect.onchange = renderFigure;
-  if (els.controlSelect) {
-    els.controlSelect.onchange = () => {
-      const site = currentSite();
-      if (site) {
-        if (els.controlSelect.value) state.controlSampleBySite.set(site.siteId, els.controlSelect.value);
-        else state.controlSampleBySite.delete(site.siteId);
-      }
-      renderFigure();
-      renderTab();
-    };
-  }
+  els.controlSelect.onchange = () => {
+    const site = currentSite();
+    if (site) {
+      if (els.controlSelect.value) state.controlSampleBySite.set(site.siteId, els.controlSelect.value);
+      else state.controlSampleBySite.delete(site.siteId);
+    }
+    renderFigure();
+    renderTab();
+  };
   els.zoomOutBtn.onclick = () => setFigureScale(state.figureView.scale / 1.25);
   els.zoomInBtn.onclick = () => setFigureScale(state.figureView.scale * 1.25);
   els.zoomFitBtn.onclick = () => { state.figureView.fit = true; applyFigureView({ resetScroll: true }); };
   els.zoomResetBtn.onclick = () => { state.figureView.fit = false; state.figureView.scale = 1; applyFigureView({ resetScroll: true }); };
-  $('copySettingsBtn').onclick = copySettings;
+  els.visiblePngBtn.onclick = () => { closeAllMenus(); exportByKind('visible-png'); };
+  els.sortBtn.onclick = () => { state.sortByMax = !state.sortByMax; closeAllMenus(); renderFigure(); };
+  els.copySettingsBtn.onclick = () => { closeAllMenus(); copySettings(); };
+
+  $('heatmapExportMenu').addEventListener('click', (e) => {
+    const item = e.target.closest('[data-heatmap-action]');
+    if (!item) return;
+    closeAllMenus();
+    exportByKind(item.dataset.heatmapAction);
+  });
 
   els.figureWrap.addEventListener('click', (event) => {
     const rect = event.target.closest('.heat-cell');
@@ -2889,26 +3602,7 @@ function bindEvents() {
     }
   });
 
-  // Exports
-  $('zipBtn').onclick = () => exportByKind('zip');
-  $('svgBtn').onclick = () => exportByKind('svg');
-  $('pngBtn').onclick = () => exportByKind('png');
-  els.visiblePngBtn.onclick = () => exportByKind('visible-png');
-  els.visiblePngSideBtn.onclick = () => exportByKind('visible-png');
-  $('sampleSummaryCsvBtn').onclick = () => exportByKind('sample-summary');
-  $('mutationCsvBtn').onclick = () => exportByKind('mutation');
-  $('targetCsvBtn').onclick = () => exportByKind('target');
-  $('conversionCsvBtn').onclick = () => exportByKind('conversion');
-  $('alleleCsvBtn').onclick = () => exportByKind('allele');
-  if ($('indelEventsCsvBtn')) $('indelEventsCsvBtn').onclick = () => exportByKind('indel-events');
-  $('legacySummaryCsvBtn').onclick = () => exportByKind('legacy-summary');
-  $('legacyPerPosCsvBtn').onclick = () => exportByKind('legacy-per-pos');
-  $('qcCsvBtn').onclick = () => exportByKind('qc');
-  $('summaryJsonBtn').onclick = () => exportByKind('summary-json');
-  $('reportBtn').onclick = () => exportByKind('report');
-  $('htmlReportBtn').onclick = () => exportByKind('html-report');
-
-  // Form changes -> live updates + autosave
+  // Site / Signal / Expected edit changes
   els.siteSelect.onchange = (e) => {
     state.selectedSiteId = e.target.value;
     const site = currentSite();
@@ -2917,7 +3611,7 @@ function bindEvents() {
     state.inspectedCell = null;
     syncControlsToActiveSite();
     renderSummary();
-    renderGuardrails();
+    renderDiagnostics();
     renderFigure();
     renderTab();
   };
@@ -2940,45 +3634,21 @@ function bindEvents() {
   };
 
   els.expectedEdit.onchange = () => {
-    if (state.results) {
-      const site = currentSite();
-      if (site) {
-        site.settings.expectedEdit = parseExpectedEdit(els.expectedEdit.value);
-        site.samples.forEach((sample) => recomputeSampleSignal(sample, site.settings));
-        syncRunDerivedRows();
-      }
+    const site = currentSite();
+    syncSignalModeOptions(site?.settings?.assayType || els.assayType.value);
+    if (state.results && site) {
+      site.settings.expectedEdit = parseExpectedEdit(els.expectedEdit.value);
+      site.settings.signalMode = els.signalMode.value;
+      site.samples.forEach((sample) => recomputeSampleSignal(sample, site.settings));
+      site.maxPercent = Math.max(0, ...site.samples.map((s) => s.maxPercent));
+      syncRunDerivedRows();
     }
     renderPreflight();
+    renderSummary();
     renderFigure();
     renderTab();
     scheduleAutosave();
   };
-
-  els.assayType.onchange = () => {
-    els.targets.dataset.manualOverride = '';
-    if (['cas', 'tale', 'prime'].includes(els.assayType.value)) els.targets.value = '';
-    syncSignalModeOptions(els.assayType.value);
-    if (els.assayType.value === 'prime' && !['intended', 'unwanted'].includes(els.signalMode.value)) {
-      els.signalMode.value = 'intended';
-    }
-    renderAssayFields();
-    onLiveTargetUpdate();
-  };
-  const onAssayFieldChange = (e) => {
-    if (e.target && ['casSpacer', 'casPam', 'casWindow', 'taleLeft', 'taleRight', 'taleSpacer', 'talePadding', 'primeEditedSeq', 'primeEdits'].includes(e.target.id)) {
-      els.targets.dataset.manualOverride = '';
-      if (['cas', 'tale', 'prime'].includes(els.assayType.value)) els.targets.value = '';
-    }
-    onLiveTargetUpdate();
-  };
-  els.assayFields.addEventListener('input', onAssayFieldChange);
-  els.assayFields.addEventListener('change', onAssayFieldChange);
-  els.referenceSeq.oninput = onLiveTargetUpdate;
-  els.targets.oninput = () => {
-    els.targets.dataset.manualOverride = els.targets.value.trim() ? '1' : '';
-    onLiveTargetUpdate();
-  };
-  els.minDepth.oninput = onLiveTargetUpdate;
 
   els.siteName.oninput = () => {
     renderPreflight();
@@ -2998,10 +3668,11 @@ function bindEvents() {
   els.siteManifest.oninput = () => { renderPreflight(); scheduleAutosave(); };
   els.routingMode.onchange = scheduleAutosave;
   els.runName.oninput = scheduleAutosave;
-  els.autoPair.onchange = () => { renderFiles(); renderSummary(); scheduleAutosave(); };
+  els.autoPair.onchange = () => { updateAdvSummaryMeta(); renderFiles(); renderSummary(); scheduleAutosave(); };
   [els.minQ, els.minBaseQ, els.trimQ, els.minLen, els.readLimit, els.minIdentity, els.minCoverage, els.sampleStart, els.sampleEnd, els.expectedSampleCount, els.dropN].filter(Boolean).forEach((c) => {
     const onParamChange = () => {
       if (c === els.sampleStart || c === els.sampleEnd) state.importedPrimaryRange = null;
+      updateAdvSummaryMeta();
       renderPreflight();
       scheduleAutosave();
     };
@@ -3009,19 +3680,12 @@ function bindEvents() {
     c.onchange = onParamChange;
   });
 
-  // Drag & Drop (recursive folders + files + setting CSV)
-  ['dragenter', 'dragover'].forEach((name) => {
-    els.drop.addEventListener(name, (e) => { e.preventDefault(); els.drop.classList.add('drag'); });
-  });
-  ['dragleave', 'drop'].forEach((name) => {
-    els.drop.addEventListener(name, (e) => { e.preventDefault(); els.drop.classList.remove('drag'); });
-  });
-  els.drop.addEventListener('drop', async (e) => {
-    const files = await collectFilesFromDataTransfer(e.dataTransfer);
-    addFiles(files);
-  });
+  // Dropzone
+  ['dragenter', 'dragover'].forEach((name) => els.drop.addEventListener(name, (e) => { e.preventDefault(); els.drop.classList.add('drag'); }));
+  ['dragleave', 'drop'].forEach((name) => els.drop.addEventListener(name, (e) => { e.preventDefault(); els.drop.classList.remove('drag'); }));
+  els.drop.addEventListener('drop', async (e) => addFiles(await collectFilesFromDataTransfer(e.dataTransfer)));
   els.drop.addEventListener('click', () => els.fileInput.click());
-  els.drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') els.fileInput.click(); });
+  els.drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); els.fileInput.click(); } });
 
   els.fileList.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-remove-file]');
@@ -3031,34 +3695,64 @@ function bindEvents() {
     renderSummary();
   });
 
-  // Tabs & Debounced Label Renaming
-  document.querySelectorAll('.tab').forEach((tab) => {
+  // Tabs + Arrow-key navigation
+  const tabBtns = Array.from(document.querySelectorAll('.tab-btn'));
+  tabBtns.forEach((tab, idx) => {
     tab.onclick = () => { state.activeTab = tab.dataset.tab; renderTab(); };
+    tab.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const next = tabBtns[(idx + (e.key === 'ArrowRight' ? 1 : -1) + tabBtns.length) % tabBtns.length];
+      next.focus();
+      state.activeTab = next.dataset.tab;
+      renderTab();
+    });
   });
+
+  // Delegated tabBody events
   els.tabBody.addEventListener('input', (e) => {
     const sample = e.target.dataset ? e.target.dataset.labelSample : '';
     if (!sample) return;
     state.labels.set(sample, e.target.value);
     clearTimeout(labelRenderTimer);
-    labelRenderTimer = setTimeout(() => {
-      syncRunDerivedRows();
-      renderFigure();
-    }, 180);
+    labelRenderTimer = setTimeout(() => { syncRunDerivedRows(); renderFigure(); }, 180);
   });
+
   els.tabBody.addEventListener('click', (e) => {
     const sortBtn = e.target.closest('[data-overview-sort]');
     if (sortBtn) {
       const key = sortBtn.dataset.overviewSort;
       const cur = state.overviewSort || {};
       state.overviewSort = { key, direction: cur.key === key && cur.direction === 'asc' ? 'desc' : 'asc' };
-      renderOverviewTab();
+      renderOverviewTables();
+      return;
+    }
+    const indelScopeBtn = e.target.closest('[data-indel-scope]');
+    if (indelScopeBtn && !indelScopeBtn.disabled) {
+      state.indelScope = indelScopeBtn.dataset.indelScope === 'full' ? 'full' : 'scoped';
+      renderOverviewTables();
+      return;
+    }
+    const chartScopeBtn = e.target.closest('[data-chart-scope]');
+    if (chartScopeBtn && !chartScopeBtn.disabled) {
+      state.indelScope = chartScopeBtn.dataset.chartScope === 'full' ? 'full' : 'scoped';
+      renderChartsTab();
+      return;
+    }
+    const peSortBtn = e.target.closest('[data-pe-sort]');
+    if (peSortBtn) {
+      state.primeChartSortByPure = peSortBtn.dataset.peSort === 'pure';
+      renderChartsTab();
       return;
     }
     const expBtn = e.target.closest('[data-export]');
-    if (expBtn) exportByKind(expBtn.dataset.export);
+    if (expBtn) {
+      closeAllMenus();
+      exportByKind(expBtn.dataset.export);
+    }
   });
 
-  // Zoom / Pan on heatmap
+  // Heatmap Zoom / Pan
   els.figureWrap.addEventListener('wheel', (e) => {
     if (!state.results || !e.ctrlKey) return;
     e.preventDefault();
@@ -3066,7 +3760,7 @@ function bindEvents() {
   }, { passive: false });
   els.figureWrap.addEventListener('pointerdown', (e) => {
     if (!state.results || e.button !== 0 || !e.target.closest('.figure-canvas')) return;
-    if (e.target.closest('.heat-cell')) return; // keep cell click responsive
+    if (e.target.closest('.heat-cell')) return;
     state.figureView.dragging = true;
     state.figureView.dragX = e.clientX;
     state.figureView.dragY = e.clientY;
@@ -3089,26 +3783,23 @@ function bindEvents() {
   };
   els.figureWrap.addEventListener('pointerup', endPan);
   els.figureWrap.addEventListener('pointercancel', endPan);
+  window.addEventListener('resize', () => {
+    if (state.results && state.figureView.fit) applyFigureView();
+  });
 }
 
 function init() {
   els.referenceSeq.value = DEMO_REF;
-  renderAssayFields();
+  setAssayTypeUi('custom');
   renderPresetSelect();
   try {
     const saved = localStorage.getItem(AUTOSAVE_KEY);
     if (saved) applyFormSnapshot(JSON.parse(saved));
-  } catch {
-    // ignore storage read error
-  }
+  } catch { /* ignore */ }
   syncSignalModeOptions(els.assayType.value);
   bindEvents();
-  renderFiles();
-  renderSummary();
-  renderGuardrails();
-  renderFigure();
-  renderTab();
-  renderLog();
+  setMobilePane('setup');
+  applyLanguage();
 }
 
 init();

@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   ALIGNMENT_PARAMS,
+  ENGINE_VERSION,
   analyzeSample,
   alignRead,
   alleleHasHighlightedEdit,
@@ -16,10 +17,13 @@ import {
   buildAlleleReportSvg,
   buildBaseCompositionSvg,
   buildDelInsProfileSvg,
+  buildExpectedEditSummary,
   buildFileGroups,
   buildHtmlReport,
   buildIndelDistributionSvg,
   buildIndelEventsCsv,
+  buildLegacyMutationSummaryCsv,
+  buildLegacyPerPositionMutationCsv,
   buildMutationCsv,
   buildPrimeOutcomeSummarySvg,
   buildRefIndex,
@@ -31,6 +35,8 @@ import {
   buildSummaryJson,
   buildSvgFigure,
   buildTargetCsv,
+  buildTargetMatrixData,
+  classifyReadPrimeDetails,
   clipByDisplayWidth,
   collectEdits,
   composeAlignments,
@@ -39,6 +45,7 @@ import {
   computePngCanvasSize,
   csvEncode,
   deriveAssayFromValues,
+  detectEndogenousSnpCandidates,
   gotohSemiGlobal,
   inferReadRole,
   inferSampleName,
@@ -51,6 +58,7 @@ import {
   openBrowserFastqStream,
   pairMateKey,
   parseCsvLine,
+  parseExpectedEdit,
   parseFastqText,
   parseFileGroupWithStreamOpener,
   parsePairedFastqIterables,
@@ -2054,7 +2062,7 @@ await runTest('43. v2.2.1 Team-Audit: CLI benchmark produces indel_events_table.
   const indelEventsPath = path.join(resDir, 'indel_events_table.csv');
   assert.ok(fs.existsSync(indelEventsPath), 'CLI benchmark must emit indel_events_table.csv');
   const summaryJson = JSON.parse(fs.readFileSync(path.join(resDir, 'amplicon_run_summary.json'), 'utf8'));
-  assert.equal(summaryJson.engineVersion, '2.2.1');
+  assert.equal(summaryJson.engineVersion, ENGINE_VERSION);
   assert.equal(summaryJson.outputs.indelEventsTable, 'indel_events_table.csv');
   const targetCsv = fs.readFileSync(path.join(resDir, 'target_window_table.csv'), 'utf8').trim().split(/\r?\n/);
   const hdr = parseCsvLine(targetCsv[0]);
@@ -2063,6 +2071,200 @@ await runTest('43. v2.2.1 Team-Audit: CLI benchmark produces indel_events_table.
   for (let i = 1; i < targetCsv.length; i += 1) {
     assert.equal(Number(parseCsvLine(targetCsv[i])[unwIdx]), 0, 'Cas CBE benchmark target_window_table must have 0 unwanted_edit_reads');
   }
+});
+
+// ---------------------------------------------------------------------------
+// Test 44: v3.0 Dual-Strand TALED (A>G+T>C) Purity, signalMode='expected', & Peak Target %
+// ---------------------------------------------------------------------------
+await runTest('44. v3.0 Dual-strand TALED (A>G+T>C) purity, signalMode=expected & peak target %', async () => {
+  const ref = 'GCGTACGTACGTAATTCGTTACGTACGTACGTACGTACGTACGTACGTACGT';
+  // pos 13=A, pos 14=A, pos 15=T, pos 16=T
+  const editAG = ref.slice(0, 12) + 'G' + ref.slice(13); // A13G
+  const editTC = ref.slice(0, 14) + 'C' + ref.slice(15); // T15C (opposite strand!)
+  const editByprod = ref.slice(0, 12) + 'C' + ref.slice(13); // A13C byproduct
+  const expDual = parseExpectedEdit('A>G+T>C');
+  assert.equal(expDual.dual, true);
+  assert.equal(expDual.pairs.length, 2);
+
+  const settings = {
+    ...normalizeSettings({ minQ: 20, minLen: 20, signalMode: 'expected', expectedEdit: 'A>G+T>C' }),
+    assayType: 'tale',
+    targets: new Set([13, 14, 15, 16])
+  };
+  const fq = [
+    ...Array.from({ length: 40 }, (_, i) => `@AG${i}\n${editAG}\n+\n${'I'.repeat(ref.length)}`),
+    ...Array.from({ length: 30 }, (_, i) => `@TC${i}\n${editTC}\n+\n${'I'.repeat(ref.length)}`),
+    ...Array.from({ length: 10 }, (_, i) => `@BP${i}\n${editByprod}\n+\n${'I'.repeat(ref.length)}`),
+    ...Array.from({ length: 20 }, (_, i) => `@WT${i}\n${ref}\n+\n${'I'.repeat(ref.length)}`)
+  ].join('\n') + '\n';
+  const sample = await analyzeSample({ sample: 'TALED_1', files: ['t.fq'], roles: ['single'] }, parseFastqText(fq, settings), ref, settings);
+  assertConservationInvariants(sample, 'TALED_1');
+  // Both A13G (40) and T15C (30) count as pure expected (70/80 edited = 87.5% purity)!
+  assert.equal(sample.qc.baseEditPurity.expectedPureReads, 70);
+  assert.equal(sample.qc.baseEditPurity.byproductOnlyReads, 10);
+  assert.ok(Math.abs(sample.qc.baseEditPurity.productPurityPct - 87.5) < 0.01);
+  // signalMode='expected' shows 40% at pos 13 (ignoring A13C 10%) and 30% at pos 15!
+  assert.ok(Math.abs(sample.positionRows[12].percent - 40.0) < 0.01);
+  assert.ok(Math.abs(sample.positionRows[14].percent - 30.0) < 0.01);
+  const site = buildSiteResult([sample], { siteId: 'primary', siteName: 'ND1', reference: ref, settings });
+  const expSum = buildExpectedEditSummary(site);
+  assert.ok(Math.abs(expSum.rows[0].peakPercent - 40.0) < 0.01, 'peakPercent reports 40% peak instead of diluted pooled rate');
+});
+
+// ---------------------------------------------------------------------------
+// Test 45: v3.0 Endogenous SNP Auto-Detection & Prism Target Matrix Builder
+// ---------------------------------------------------------------------------
+await runTest('45. v3.0 Endogenous SNP auto-detection inside PE window & Prism target matrix', async () => {
+  const ref = 'GGAAACGCCCATGCAATTAGTCTATTTCTGCTGCAAGTAAGCATGCATTTGTAGGCTTGATGCTTTTTTTCTGCTTCTCCAGCCCTGGCCTGGGTCAATCCTTGGGGCCCAGACTGAGCACGTGATGGCAGAGGAAAGGAAGCCCTGCTTCCTCCAGAGGGCGTCGCAGGACAGCTTTTCCTAGACAGGG';
+  const edited = ref.replace('AGCACGTGATGGCAG', 'AGCACGGCAG');
+  const assay = deriveAssayFromValues(ref, { type: 'prime', primeEditedSequence: edited, primeWindow: '15' }, '');
+  const settings = { ...normalizeSettings({ minQ: 20, minLen: 30, minDepth: 50, signalMode: 'intended' }), assayType: 'prime', targets: assay.targets, primeModel: assay.primeModel };
+  const snpRef = ref.slice(0, 130) + 'A' + ref.slice(131); // pos 131 G>A inside PE window
+  const fq = [
+    ...Array.from({ length: 60 }, (_, i) => `@WT${i}\n${ref}\n+\n${'I'.repeat(ref.length)}`),
+    ...Array.from({ length: 20 }, (_, i) => `@SNP${i}\n${snpRef}\n+\n${'I'.repeat(ref.length)}`),
+    ...Array.from({ length: 20 }, (_, i) => `@PE${i}\n${edited}\n+\n${'I'.repeat(edited.length)}`)
+  ].join('\n') + '\n';
+  const s1 = await analyzeSample({ sample: 'S1', files: ['s1.fq'], roles: ['single'] }, parseFastqText(fq, settings), ref, settings);
+  const sLow = await analyzeSample({ sample: 'LowWell', files: ['low.fq'], roles: ['single'] }, parseFastqText(`@L1\n${edited}\n+\n${'I'.repeat(edited.length)}\n`, settings), ref, settings);
+  const site = buildSiteResult([s1, sLow], { siteId: 'primary', siteName: 'HEK3', reference: ref, settings });
+
+  const cands = detectEndogenousSnpCandidates(site);
+  assert.ok(cands.some((c) => c.position === 131 && c.refBase === 'G' && c.altBase === 'A'), 'must detect pos 131 G>A endogenous SNP');
+
+  const matAll = buildTargetMatrixData(site, (x) => x, { minDepth: 50, hideLowDepth: false });
+  const matFilt = buildTargetMatrixData(site, (x) => x, { minDepth: 50, hideLowDepth: true });
+  assert.equal(matAll.rows.length, 2);
+  assert.equal(matFilt.rows.length, 1);
+  assert.equal(matFilt.rows[0][0], 'S1');
+});
+
+// ---------------------------------------------------------------------------
+// Test 46: v3.0 Multi-Site Legacy Collision Guard, Raw Site Name, ASCII CSV & Wilson Clamp
+// ---------------------------------------------------------------------------
+await runTest('46. v3.0 Multi-site legacy collision guard, raw siteName, ASCII scopeLabel & Wilson CI clamp', async () => {
+  // Exact 0 lower bound and 100 upper bound with zero floating-point underflow
+  const ci0 = wilsonCI95(0, 500);
+  const ciFull = wilsonCI95(500, 500);
+  assert.equal(ci0.pctLow, 0);
+  assert.equal(ciFull.pctHigh, 100);
+
+  const refA = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const refB = 'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
+  const sA = { ...normalizeSettings({ minQ: 20, minLen: 20 }), targets: new Set([10]) };
+  const sB = { ...normalizeSettings({ minQ: 20, minLen: 20 }), targets: new Set([10]) };
+  const smpA = await analyzeSample({ sample: '1', files: ['1.fq'], roles: ['single'] }, parseFastqText(`@1\n${refA}\n+\n${'I'.repeat(40)}\n`, sA), refA, sA);
+  const smpB = await analyzeSample({ sample: '2', files: ['2.fq'], roles: ['single'] }, parseFastqText(`@2\n${refB}\n+\n${'I'.repeat(40)}\n`, sB), refB, sB);
+  const siteA = buildSiteResult([smpA], { siteId: 'a', siteName: 'AAVS1_+6bp', reference: refA, settings: sA });
+  const siteB = buildSiteResult([smpB], { siteId: 'b', siteName: 'HEK3_-5bp', reference: refB, settings: sB });
+  const run = { runName: 'Multi', createdAt: new Date(), sites: [siteA, siteB], qcRows: [...siteA.qcRows, ...siteB.qcRows] };
+
+  const legSummary = buildLegacyMutationSummaryCsv(run);
+  assert.ok(legSummary.includes('AAVS1_+6bp__1.fq'), 'legacyRowName must preserve raw siteName with + sign');
+  const legPerPos = buildLegacyPerPositionMutationCsv(run);
+  const legHdr = parseCsvLine(legPerPos.split('\n')[0]);
+  assert.ok(legHdr.includes('AAVS1_+6bp:A1') && legHdr.includes('HEK3_-5bp:C1'), 'heterogeneous multi-site legacy per-pos columns must be namespaced to prevent collisions');
+
+  // Verify ASCII scopeLabel and blank scaffold cols when hasScaffoldCheck=false
+  const sumCsv = buildSampleSummaryCsv(run);
+  assert.ok(!sumCsv.includes('\u2013') && !sumCsv.includes('\u00B1'), 'CSV output must use ASCII - and +/- for Windows Excel safety');
+});
+
+// ---------------------------------------------------------------------------
+// Test 47: v3.0 SVG Upgrades (Prime n= & Low-Depth Dimming, Cropped Heatmap Max, Del/Ins PE Sync, +N Badge)
+// ---------------------------------------------------------------------------
+await runTest('47. v3.0 SVG upgrades: Prime n= & hideLowDepth, cropped heatmap max, Del/Ins PE sync & +N badge', async () => {
+  const ref = 'GGAAACGCCCATGCAATTAGTCTATTTCTGCTGCAAGTAAGCATGCATTTGTAGGCTTGATGCTTTTTTTCTGCTTCTCCAGCCCTGGCCTGGGTCAATCCTTGGGGCCCAGACTGAGCACGTGATGGCAGAGGAAAGGAAGCCCTGCTTCCTCCAGAGGGCGTCGCAGGACAGCTTTTCCTAGACAGGG';
+  const edited = ref.replace('AGCACGTGATGGCAG', 'AGCACGGCAG');
+  const assay = deriveAssayFromValues(ref, { type: 'prime', primeEditedSequence: edited, primeWindow: '15' }, '');
+  const settings = { ...normalizeSettings({ minQ: 20, minLen: 30, minDepth: 50, signalMode: 'intended' }), assayType: 'prime', targets: assay.targets, primeModel: assay.primeModel };
+
+  const fqHi = Array.from({ length: 80 }, (_, i) => `@H${i}\n${i < 40 ? edited : ref}\n+\n${'I'.repeat(i < 40 ? edited.length : ref.length)}`).join('\n') + '\n';
+  const fqLo = `@L1\n${edited}\n+\n${'I'.repeat(edited.length)}\n`;
+  const sHi = await analyzeSample({ sample: 'HighWell', files: ['hi.fq'], roles: ['single'] }, parseFastqText(fqHi, settings), ref, settings);
+  const sLo = await analyzeSample({ sample: 'LowWell', files: ['lo.fq'], roles: ['single'] }, parseFastqText(fqLo, settings), ref, settings);
+  const site = buildSiteResult([sHi, sLo], { siteId: 'primary', siteName: 'HEK3_Del5', reference: ref, settings });
+
+  const peSvgAll = buildPrimeOutcomeSummarySvg(site, { minDepth: 50, hideLowDepth: false });
+  assert.ok(peSvgAll.includes('| n</text>'), 'PE SVG header must include n read-count column');
+  assert.ok(peSvgAll.includes('low depth (n=1)'), 'PE SVG must visibly flag low-depth bar');
+  assert.ok(!peSvgAll.includes('\u2014'), 'PE SVG must not contain em-dashes');
+
+  const peSvgHidden = buildPrimeOutcomeSummarySvg(site, { minDepth: 50, hideLowDepth: true });
+  assert.ok(!peSvgHidden.includes('>LowWell<'), 'hideLowDepth must omit <minDepth samples from PE SVG');
+  assert.ok(peSvgHidden.includes('below 50x hidden'), 'PE SVG subtitle must document hidden low-depth count');
+
+  const diSvg = buildDelInsProfileSvg(site, sHi, { fullRange: false });
+  const win = assay.primeModel.windowRange;
+  assert.ok(diSvg.includes(`(${win.start}-${win.end} bp)`), 'Del/Ins profile SVG must sync to primeModel.windowRange');
+
+  const insRef = ref.slice(0, 60) + 'CATCTT' + ref.slice(60);
+  const sIns = await analyzeSample({ sample: 'InsSample', files: ['ins.fq'], roles: ['single'] }, parseFastqText(`@I1\n${insRef}\n+\n${'I'.repeat(insRef.length)}\n`, { ...normalizeSettings({ minQ: 20, minLen: 30 }), targets: new Set([60]) }), ref, { ...normalizeSettings({ minQ: 20, minLen: 30 }), targets: new Set([60]) });
+  const siteIns = buildSiteResult([sIns], { siteId: 'ins', siteName: 'InsSite', reference: ref, settings: { ...normalizeSettings({ minQ: 20, minLen: 30 }), targets: new Set([60]) } });
+  const alleleSvg = buildAlleleReportSvg(siteIns, sIns);
+  assert.ok(alleleSvg.includes('>+6</text>'), 'Allele Report SVG must display visible +6 insertion length badge');
+});
+
+// ---------------------------------------------------------------------------
+// Test 48: v3.0 Cold-Audit Regression Locks (Prefilter Counterexamples, Canonical Prime Tag, 1/8 SNP Guard, Fallback SVG)
+// ---------------------------------------------------------------------------
+await runTest('48. v3.0 Cold-Audit locks: N-masked & periodic-sub prefilter rescue, classifyReadPrimeDetails, 1/8 SNP guard & fallback SVG', async () => {
+  // 1) All 4 prefilter counterexamples MUST align with 0 false drops!
+  const rng = makeRng(20261207);
+  const ref120 = randomDna(rng, 120);
+  const sDef = normalizeSettings({ minQ: 20, minLen: 30, minIdentity: 0.80, minCoverage: 0.70, dropN: false });
+  const altBase = (b) => ({ A: 'C', C: 'G', G: 'T', T: 'A' }[b] || 'A');
+  // 1a: 14 'N's every 8 bp (100% identity, 88.3% coverage)
+  const arrN = ref120.split('');
+  for (let i = 7; i < 120; i += 8) arrN[i] = 'N';
+  const rN = await analyzeSample({ sample: 'N14', files: ['n.fq'], roles: ['single'] }, parseFastqText(`@N1\n${arrN.join('')}\n+\n${'I'.repeat(120)}\n`, sDef), ref120, sDef);
+  assert.equal(rN.qc.alignedReads, 1, 'N-masked 100% identity read must NEVER be dropped by k-mer prefilter');
+  // 1b: 14 periodic subs every 8 bp (88.3% identity, 0 exact 9-mers!)
+  const arrP120 = ref120.split('');
+  for (let i = 7; i < 120; i += 8) arrP120[i] = altBase(arrP120[i]);
+  const rP120 = await analyzeSample({ sample: 'P120', files: ['p.fq'], roles: ['single'] }, parseFastqText(`@P1\n${arrP120.join('')}\n+\n${'I'.repeat(120)}\n`, sDef), ref120, sDef);
+  assert.equal(rP120.qc.alignedReads, 1, '120bp read with 14 periodic subs (88.3% id) must be rescued by k=7 diagonal check');
+  // 1c: 60bp read with 6 periodic subs every 9 bp (90% identity)
+  const ref105 = randomDna(rng, 105);
+  const sub60 = ref105.slice(10, 70).split('');
+  for (let i = 8; i < 60; i += 9) sub60[i] = altBase(sub60[i]);
+  const sCov50 = normalizeSettings({ minQ: 20, minLen: 30, minIdentity: 0.80, minCoverage: 0.50 });
+  const rP60 = await analyzeSample({ sample: 'P60', files: ['p60.fq'], roles: ['single'] }, parseFastqText(`@P60\n${sub60.join('')}\n+\n${'I'.repeat(60)}\n`, sCov50), ref105, sCov50);
+  assert.equal(rP60.qc.alignedReads, 1, '60bp read with 6 periodic subs (90% id) must not be dropped');
+  // 1d: 40bp ref & read with 5 periodic subs every 7 bp (87.5% identity)
+  const ref40 = randomDna(rng, 40);
+  const sub40 = ref40.split('');
+  for (let i = 6; i < 40; i += 7) sub40[i] = altBase(sub40[i]);
+  const rP40 = await analyzeSample({ sample: 'P40', files: ['p40.fq'], roles: ['single'] }, parseFastqText(`@P40\n${sub40.join('')}\n+\n${'I'.repeat(40)}\n`, sDef), ref40, sDef);
+  assert.equal(rP40.qc.alignedReads, 1, '40bp read with 5 periodic subs (87.5% id) must not be dropped');
+
+  // 2) Canonical classifyReadPrimeDetails + 1/8 single-well SNP guard + 0-eval CSV/MD + fallback SVG
+  const ref = 'GGAAACGCCCATGCAATTAGTCTATTTCTGCTGCAAGTAAGCATGCATTTGTAGGCTTGATGCTTTTTTTCTGCTTCTCCAGCCCTGGCCTGGGTCAATCCTTGGGGCCCAGACTGAGCACGTGATGGCAGAGGAAAGGAAGCCCTGCTTCCTCCAGAGGGCGTCGCAGGACAGCTTTTCCTAGACAGGG';
+  const edited = ref.replace('AGCACGTGATGGCAG', 'AGCACGGCAG');
+  const assay = deriveAssayFromValues(ref, { type: 'prime', primeEditedSequence: edited, primeWindow: '15' }, '');
+  const peSet = { ...normalizeSettings({ minQ: 20, minLen: 30, minDepth: 500, signalMode: 'intended' }), assayType: 'prime', targets: assay.targets, primeModel: assay.primeModel };
+  const sPe = await analyzeSample({ sample: 'PE1', files: ['pe1.fq'], roles: ['single'] }, parseFastqText(`@E1\n${edited}\n+\n${'I'.repeat(edited.length)}\n`, peSet), ref, peSet);
+  const detail = classifyReadPrimeDetails({ items: sPe.alleles[0].edits, coveredStart: sPe.alleles[0].coveredStart, coveredEnd: sPe.alleles[0].coveredEnd, nPositions: [] }, assay.primeModel, ref.length);
+  assert.equal(detail.outcome, 'pureIntended', 'classifyReadPrimeDetails must classify exact PE deletion as pureIntended');
+
+  // 1 aberrant well out of 8 must NOT trigger plate-wide SNP detection
+  const snpSeq = ref.slice(0, 130) + 'A' + ref.slice(131);
+  const mkSmp = async (name, hasSnp) => {
+    const lines = Array.from({ length: 40 }, (_, i) => `@${name}_${i}\n${hasSnp && i < 12 ? snpSeq : ref}\n+\n${'I'.repeat(ref.length)}`).join('\n') + '\n';
+    return analyzeSample({ sample: name, files: [`${name}.fq`], roles: ['single'] }, parseFastqText(lines, peSet), ref, peSet);
+  };
+  const eight = await Promise.all(['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7', 'W8'].map((n, i) => mkSmp(n, i === 0)));
+  const site8 = buildSiteResult(eight, { siteId: 'p', siteName: 'HEK3', reference: ref, settings: peSet });
+  assert.equal(detectEndogenousSnpCandidates(site8, { minDepth: 20 }).length, 0, '1/8 single aberrant well must not trigger plate-wide endogenous SNP alert');
+
+  // Fallback PE SVG when all samples < minDepth=500 & hideLowDepth=true must not falsely claim hidden
+  const fallbackSvg = buildPrimeOutcomeSummarySvg(site8, { minDepth: 500, hideLowDepth: true });
+  assert.ok(!fallbackSvg.includes('hidden') && fallbackSvg.includes('showing all'), 'Fallback PE SVG must show honest showing-all subtitle');
+
+  // Dual-strand CSV alias canonicalization ('TALED' -> 'A>G+T>C')
+  const csvTxt = `site_name,reference_amplicon_sequence,target_positions,expected_edit\nND1,${ref40},10-20,TALED\n`;
+  const parsedCsv = parseSettingCsv(csvTxt);
+  assert.equal(parsedCsv.expectedEdit, 'A>G+T>C', 'parseSettingCsv must canonicalize TALED alias to A>G+T>C');
 });
 
 console.log(`\nTest Suite Summary: ${passed} passed, ${failed} failed.`);

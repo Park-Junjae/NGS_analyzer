@@ -29,6 +29,7 @@ import {
   buildTargetCsv,
   deriveAssayFromValues,
   formatPct,
+  getExpectedEditReads,
   inferReadRole,
   inferSampleName,
   inputKind,
@@ -122,9 +123,7 @@ function collectInputGroups(config, configDir, setting, autoPair = true) {
 function buildTargetRows(mutationRows, targets, expectedEdit) {
   if (!targets || !targets.size) return [];
   return mutationRows.filter((row) => targets.has(row.position)).map((row) => {
-    const expectedReads = expectedEdit?.from === row.refBase && ['A', 'C', 'G', 'T'].includes(expectedEdit.to)
-      ? row[expectedEdit.to]
-      : 0;
+    const expectedReads = getExpectedEditReads(row, expectedEdit);
     return {
       ...row,
       expectedEditReads: expectedReads,
