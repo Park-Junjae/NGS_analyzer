@@ -71,7 +71,6 @@ import {
   wilsonCI95
 } from './core.js';
 import { buildZipBytes } from './zip.js';
-import { I18N, loadSavedLang, saveLang } from './i18n.js';
 
 const PRESETS_KEY = 'aa_presets_v2';
 const AUTOSAVE_KEY = 'aa_autosave_v3';
@@ -82,9 +81,10 @@ const PRIME_DEMO_REF = 'GGAAACGCCCATGCAATTAGTCTATTTCTGCTGCAAGTAAGCATGCATTTGTAGGC
 const $ = (id) => document.getElementById(id);
 
 const els = {
-  langSwitch: $('langSwitch'),
   exampleSelect: $('exampleSelect'),
+  resetBtn: $('resetBtn'),
   topZipBtn: $('topZipBtn'),
+  stageDrop: $('stageDrop'),
   mobSetupBtn: $('mobSetupBtn'),
   mobResultsBtn: $('mobResultsBtn'),
   setupRail: $('setupRail'),
@@ -174,7 +174,6 @@ const els = {
 };
 
 const state = {
-  lang: loadSavedLang(),
   mobilePane: 'setup',
   fileListOpen: false,
   drawerOpen: false,
@@ -214,44 +213,112 @@ let autosaveTimer = null;
 let liveTargetTimer = null;
 
 // ---------------------------------------------------------------------------
-// Bilingual i18n Helpers
+// Direct English UI Copy
 // ---------------------------------------------------------------------------
 
-function t(key, ...args) {
-  const dict = I18N[state.lang] || I18N.en;
-  const entry = dict[key] ?? I18N.en[key] ?? key;
-  return typeof entry === 'function' ? entry(...args) : entry;
-}
+const COPY = {
+  sitesCount: (n) => `${n} site${Number(String(n).replace(/,/g, '')) === 1 ? '' : 's'}`,
+  samplesCount: (n) => `${n} sample${Number(String(n).replace(/,/g, '')) === 1 ? '' : 's'}`,
+  doneIn: (sec) => `${sec}s`,
+  refBp: (bp) => `${bp} bp ref`,
+  noMatchFilter: 'No samples match current filter.',
+  qcAlertLimit: (n) => `Read limit active on ${n} sample${n === 1 ? '' : 's'}.`,
+  qcAlertLowDepth: (n, d) => `${n} sample${n === 1 ? '' : 's'} below ${d}x depth.`,
+  qcAlertDropSingle: (n) => `>10% reads failed alignment in ${n} sample${n === 1 ? '' : 's'}.`,
+  qcAlertZeroPe: (n) => `0 evaluable Prime reads in ${n} sample${n === 1 ? '' : 's'}.`,
+  qcAlertUncovPe: (n) => `>10% uncovered Prime reads in ${n} sample${n === 1 ? '' : 's'}.`,
+  qcAlertJoin: (n) => `<70% paired-end merge rate in ${n} sample${n === 1 ? '' : 's'}.`,
+  presetsPlaceholder: 'Presets',
+  rulerHint: 'Click base to toggle target (Shift+click range)',
+  casSpacer: 'Spacer / guide sequence',
+  casSpacerPh: '20 nt guide sequence',
+  casPam: 'PAM pattern',
+  casWindow: 'Editing window in spacer',
+  taleLeft: 'Left TALE binding site',
+  taleLeftPh: 'Left TALE binding sequence',
+  taleRight: 'Right TALE binding site',
+  taleRightPh: 'Right TALE binding sequence',
+  taleSpacer: 'Spacer fallback (optional)',
+  talePadding: 'Spacer padding (bp)',
+  primeEditedSeq: 'Intended edited sequence',
+  primeEditedPh: 'Paste edited amplicon or local sequence',
+  primeEdits: 'Intended edits (optional if sequence pasted)',
+  primeEditsPh: 'e.g. C45T, 52insATG, del61-63',
+  primeWindow: 'PE window (+/- bp)',
+  primeIgnore: 'Ignore positions',
+  primeIgnorePh: 'e.g. 131 or 1-24',
+  primeScaffold: 'pegRNA scaffold (optional)',
+  primeScaffoldPh: 'Checks RT scaffold incorporation',
+  scafSpCas9: 'SpCas9 WT',
+  scafFE: 'SpCas9 FE',
+  scafClear: 'Clear',
+  exportMenu: 'Export',
+  filesQueued: (n, g) => `${n} file${n === 1 ? '' : 's'} · ${g} sample${g === 1 ? '' : 's'}`,
+  showFileList: 'Show list',
+  hideFileList: 'Hide list',
+  advDefault: 'Defaults',
+  advModified: (n) => `${n} modified`,
+  preflightReady: 'Ready',
+  preflightReview: 'Check',
+  preflightEmpty: 'No files loaded',
+  runBtn: 'Run analysis',
+  runningBtn: 'Running...',
+  noLogYet: 'No activity yet.',
+  kpiTopPrime: 'Top Pure PE %',
+  kpiTopTarget: 'Top Target Edit %',
+  kpiMaxEdit: 'Max Edit %',
+  kpiPassOf: (pass, total, d) => `${pass}/${total} >=${d}x`,
+  kpiAllDepth: (d) => `depth >=${d}x`,
+  kpiNoPassDepth: 'below depth cutoff',
+  qcChecksTitle: 'Notes',
+  secPeClass: 'Prime editing classification',
+  secIndelBreak: 'Insertion & deletion breakdown',
+  secExpectedEdit: 'Expected base edit summary',
+  secBePurity: 'Base editing product purity',
+  secMultiSite: 'Multi-site summary',
+  secSampleOverview: 'Sample overview',
+  secPeChart: 'Prime editing efficiency',
+  secTopIndelEvents: 'Top deletion & insertion events',
+  secQcAccounting: 'QC & read accounting',
+  bgRaw: 'Bg: Raw',
+  toggleSortMax: 'Sort by max edit',
+  tabAlleles: 'Alleles',
+  tabCharts: 'Charts',
+  searchSamplesPh: 'Filter samples...',
+  hideLowDepth: (d) => `Hide <${d}x`,
+  copyTargetMatrix: 'Copy Target Matrix (Prism)',
+  pinControlLabel: 'Pin control:',
+  pinNone: 'None',
+  copyExcel: 'Copy for Excel / Prism',
+  copied: 'Copied',
+  snpDetectedTitle: 'Endogenous SNP candidate in PE window',
+  snpMaskBtn: (pos) => `Mask pos ${pos}`,
+  snpMaskedLog: (pos) => `Masked pos ${pos} and re-scored live.`,
+  depthLow: (d) => `Low (<${d}x)`,
+  depthOk: 'OK',
+  sortSample: 'Sample order',
+  sortPurePe: 'Pure PE %',
+  showTop24: 'Top 24',
+  showTop48: 'Top 48',
+  showAll: 'All samples',
+  scopeWindow: 'Target / PE window',
+  scopeFull: 'Full amplicon',
+  batchRenameTitle: 'Batch rename from Excel or plate map',
+  batchRenameHint: 'Paste "SampleID [TAB] Label" (2 columns) or one label per line.',
+  batchRenamePh: '1\tWT_Rep1\n2\tPE_Rep1',
+  applyLabels: 'Apply labels',
+  resetLabels: 'Reset labels',
+  labelsKeptNotice: 'Labels persist across re-runs of the same samples.',
+  expGroupQuick: 'Quick export',
+  expGroupFigures: 'Figures',
+  expGroupTables: 'Data tables & reports',
+  expGroupLegacy: 'Legacy substitution-only CSVs',
+  expLegacyWarn: 'Counts non-indel substitutions only (0% on PE indels; C/G only in summary.mutations.csv). Use sample_summary.csv for Prime Editing, ABE, or TALED.'
+};
 
-function applyLanguage() {
-  document.documentElement.lang = state.lang === 'ko' ? 'ko' : 'en';
-  document.querySelectorAll('#langSwitch [data-lang]').forEach((btn) => {
-    const active = btn.dataset.lang === state.lang;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-checked', active ? 'true' : 'false');
-  });
-  document.querySelectorAll('[data-i18n]').forEach((node) => {
-    const key = node.dataset.i18n;
-    const val = t(key);
-    if (typeof val === 'string') node.textContent = val;
-  });
-  if (state.processing && els.runBtn) els.runBtn.textContent = t('runningBtn');
-  if (els.referenceSeq) els.referenceSeq.placeholder = t('refPlaceholder');
-  if (els.targets) els.targets.placeholder = t('targetsPh');
-  if (els.readLimit) els.readLimit.placeholder = t('readLimitPh');
-  if (els.toggleFileListBtn) {
-    els.toggleFileListBtn.textContent = state.fileListOpen ? t('hideFileList') : t('showFileList');
-  }
-  renderPresetSelect();
-  renderAssayFields();
-  syncAssayChrome();
-  renderFiles();
-  updateAdvSummaryMeta();
-  renderSummary();
-  renderDiagnostics();
-  renderFigure();
-  renderTab();
-  renderLog();
+function t(key, ...args) {
+  const entry = COPY[key] ?? key;
+  return typeof entry === 'function' ? entry(...args) : entry;
 }
 
 function setMobilePane(pane) {
@@ -571,8 +638,9 @@ function renderAssayFields() {
       <p id="primePreview" class="hint accent"></p>
     `;
   } else {
-    els.assayFields.innerHTML = `<p class="hint">${escapeHtml(t('customHint'))}</p>`;
+    els.assayFields.innerHTML = '';
   }
+  els.assayFields.style.display = els.assayFields.innerHTML ? '' : 'none';
 }
 
 function collectAssayValuesFromUi() {
@@ -753,9 +821,7 @@ function getSiteConfigs(primaryReference) {
 }
 
 function buildRulerHtml(reference, settings) {
-  if (!reference.length) {
-    return `<p class="hint">${escapeHtml(t('rulerEmpty'))}</p>`;
-  }
+  if (reference.length < 20) return '';
   const targets = settings.targets || new Set();
   const details = settings.assayDetails || {};
   const spacerRegion = settings.spacerRegion;
@@ -812,12 +878,26 @@ function buildRulerHtml(reference, settings) {
 }
 
 function renderRefRuler(referenceOverride = null, settingsOverride = null) {
+  const activePos = document.activeElement?.dataset?.rulerPos || null;
+  const activeContainer = activePos
+    ? (els.refRulerExpanded?.contains(document.activeElement) ? els.refRulerExpanded
+      : (els.refRuler?.contains(document.activeElement) ? els.refRuler : null))
+    : null;
   const reference = referenceOverride != null ? referenceOverride : normalizeSeq(els.referenceSeq.value);
   const settings = settingsOverride || getSettings(reference);
   const html = buildRulerHtml(reference, settings);
-  if (els.refRuler) els.refRuler.innerHTML = html;
+  const hasRuler = Boolean(html);
+  if (els.refRuler) {
+    els.refRuler.classList.toggle('empty', !hasRuler);
+    els.refRuler.innerHTML = html;
+  }
+  const expandBtn = $('expandRulerBtn');
+  if (expandBtn) expandBtn.style.display = hasRuler ? '' : 'none';
   if (els.refRulerExpanded && els.rulerModal?.classList.contains('open')) {
     els.refRulerExpanded.innerHTML = html;
+  }
+  if (activeContainer && activePos) {
+    activeContainer.querySelector(`[data-ruler-pos="${CSS.escape(activePos)}"]`)?.focus({ preventScroll: true });
   }
 }
 
@@ -852,6 +932,7 @@ function fileDisplayName(file) {
 }
 
 function addFiles(fileList) {
+  if (state.processing) return;
   const incoming = Array.from(fileList || []);
   const added = [];
   let skippedHidden = 0;
@@ -920,7 +1001,7 @@ async function collectFilesFromDataTransfer(dataTransfer) {
 function renderFiles() {
   const pairOpt = { autoPair: els.autoPair ? els.autoPair.checked : true };
   const groups = groupFiles(state.files, getSampleNumberRange(), pairOpt);
-  els.fileBadge.textContent = state.lang === 'ko' ? `${state.files.length}개` : `${state.files.length} files`;
+  els.fileBadge.textContent = `${state.files.length} file${state.files.length === 1 ? '' : 's'}`;
   els.clearFilesBtn.style.display = state.files.length ? '' : 'none';
 
   if (!state.files.length) {
@@ -972,7 +1053,8 @@ function renderPreflight() {
   const warnings = [];
   let siteConfigs = [{ siteName: primarySiteName(), reference, settings }];
 
-  if (reference.length < 20) warnings.push('Reference amplicon is shorter than 20 bp.');
+  const refTyped = String(els.referenceSeq.value || '').trim().length > 0;
+  if ((refTyped || state.files.length) && reference.length < 20) warnings.push('Reference sequence must be at least 20 bp.');
   try {
     if (reference.length >= 20) siteConfigs = getSiteConfigs(reference);
   } catch (error) {
@@ -984,24 +1066,24 @@ function renderPreflight() {
   }
   if (els.routingField) els.routingField.style.display = siteConfigs.length > 1 ? '' : 'none';
 
-  if (!state.files.length) warnings.push(t('preflightEmpty'));
   if (sampleRange.warning) warnings.push(sampleRange.warning);
   if (state.files.length && sampleRange.active && !sampleRange.warning && !groups.length) warnings.push('No sample groups match the sample number filter.');
   if (state.files.length && siteConfigs.length === 1 && expectedCount && groups.length && groups.length !== expectedCount) warnings.push(`Expected ${expectedCount} samples, found ${groups.length}.`);
-  if (groups.some((group) => group.kinds && group.kinds.has('joined') && group.kinds.has('raw'))) warnings.push('Joined and raw FASTQ files mixed in a sample; joined takes precedence.');
-  if (!targetPositions.length && !hasSpacerAnnotation) warnings.push('No target positions defined.');
+  if (groups.some((group) => group.kinds && group.kinds.has('joined') && group.kinds.has('raw'))) warnings.push('Joined and raw FASTQ files mixed; joined takes precedence.');
+  if (state.files.length && reference.length >= 20 && !targetPositions.length && !hasSpacerAnnotation) warnings.push('No target positions defined.');
   if (settings.assayType !== 'prime' && ['intended', 'unwanted'].includes(settings.signalMode)) warnings.push('Switch heatmap signal to a non-Prime mode.');
-  if (settings.targetWarning) warnings.push(settings.targetWarning);
+  if (state.files.length && settings.targetWarning) warnings.push(settings.targetWarning);
   if (hasFiniteReadLimit(settings.readLimit)) warnings.push(`Read limit active (${formatInt(settings.readLimit)}/sample).`);
   if (state.files.some((file) => /\.gz$/i.test(file.name)) && !('DecompressionStream' in window)) warnings.push('Browser cannot decompress .gz files.');
 
   const statusReady = reference.length >= 20 && groups.length > 0 && (targetPositions.length || hasSpacerAnnotation) && !settings.targetWarning && !sampleRange.warning && !warnings.some((item) => item.startsWith('Site manifest'));
-  els.preflightDot.className = `status-dot ${statusReady ? 'good' : 'warn'}`;
-  els.preflightStatusLabel.textContent = statusReady ? t('preflightReady') : t('preflightReview');
+  const isIdle = !state.files.length && warnings.length === 0;
+  els.preflightDot.className = `status-dot ${statusReady ? 'good' : (isIdle ? 'idle' : 'warn')}`;
+  els.preflightStatusLabel.textContent = statusReady ? t('preflightReady') : (isIdle ? '' : t('preflightReview'));
   const timingSuffix = state.lastRunSec ? ` · ${t('doneIn', state.lastRunSec)}` : '';
   els.preflightShortText.textContent = statusReady
     ? `${t('samplesCount', formatInt(groups.length))} · ${formatInt(reference.length)} bp${siteConfigs.length > 1 ? ` · ${t('sitesCount', siteConfigs.length)}` : ''}${timingSuffix}`
-    : (warnings[0] || t('preflightEmpty'));
+    : (isIdle ? (reference.length >= 20 ? `${formatInt(reference.length)} bp · No files loaded` : t('preflightEmpty')) : warnings[0]);
 
   const sampleText = groups.length
     ? groups.slice(0, 5).map((group) => `${group.sample} (${Array.from(group.roles).join('+')})`).join(', ') + (groups.length > 5 ? `, +${groups.length - 5} more` : '')
@@ -1038,7 +1120,7 @@ function renderPreflight() {
 }
 
 async function importSettingCsvFile(file) {
-  if (!file) return;
+  if (state.processing || !file) return;
   try {
     const parsed = parseSettingCsv(await file.text());
     els.runName.value = file.name.replace(/\.csv$/i, '').replace(/[_-]+setting$/i, '') || 'Amplicon analysis run';
@@ -1347,6 +1429,8 @@ async function runAnalysis() {
   els.cancelBtn.style.display = '';
   els.cancelBtn.disabled = false;
   els.topZipBtn.disabled = true;
+  if (els.resetBtn) els.resetBtn.disabled = true;
+  if (els.exampleSelect) els.exampleSelect.disabled = true;
   setDrawerOpen(false);
   setProgress(3, 'Initializing Web Worker...', '', true);
   addLog(`Running Amplicon Analyzer v${ENGINE_VERSION} (${fileGroups.length} sample(s), ${siteConfigs.length} site(s)).`, 'info');
@@ -1395,8 +1479,8 @@ async function runAnalysis() {
     renderPreflight();
     renderSummary();
     renderDiagnostics();
-    renderFigure();
     renderTab();
+    renderFigure();
     if (window.innerWidth <= 1080) setMobilePane('results');
   } catch (error) {
     const isCanceled = error?.message === 'Analysis was canceled.';
@@ -1411,6 +1495,8 @@ async function runAnalysis() {
     els.runBtn.textContent = t('runBtn');
     els.cancelBtn.style.display = 'none';
     els.cancelBtn.disabled = true;
+    if (els.resetBtn) els.resetBtn.disabled = false;
+    if (els.exampleSelect) els.exampleSelect.disabled = false;
   }
 }
 
@@ -1494,10 +1580,9 @@ function syncControlSelect() {
   }
   const activeCtrl = currentControlSample(site);
   els.controlSelect.disabled = false;
-  const bgPrefix = state.lang === 'ko' ? '배경: -' : 'Bg: -';
   els.controlSelect.innerHTML = [
     `<option value="">${escapeHtml(t('bgRaw'))}</option>`,
-    ...site.samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${s.sample === activeCtrl ? 'selected' : ''}>${escapeHtml(bgPrefix)}${escapeHtml(labelFor(s.sample))}</option>`)
+    ...site.samples.map((s) => `<option value="${escapeHtml(s.sample)}" ${s.sample === activeCtrl ? 'selected' : ''}>Bg: -${escapeHtml(labelFor(s.sample))}</option>`)
   ].join('');
   els.controlSelect.value = activeCtrl;
   if (els.bgVisualStrip) els.bgVisualStrip.classList.toggle('show', Boolean(activeCtrl));
@@ -1541,7 +1626,6 @@ function renderSummary() {
   const depths = site.samples.map((s) => s.qc.alignedReads).sort((a, b) => a - b);
   const medianDepth = depths.length ? depths[Math.floor(depths.length / 2)] : 0;
   const passDepth = site.samples.filter((s) => s.qc.alignedReads >= minDepth);
-  const warnings = site.samples.reduce((sum, s) => sum + s.warnings.length, 0);
   const isPrime = site.samples.some((s) => s.qc.primeSummary);
   const targets = site.settings.targets || new Set();
 
@@ -1553,9 +1637,10 @@ function renderSummary() {
   $('metricPassed').textContent = formatInt(alignedTotal);
   $('metricPassedHint').textContent = t('refBp', formatInt(site.reference.length));
 
-  const lowCut = Math.max(100, minDepth);
   $('metricDepth').textContent = `${formatInt(medianDepth)}x`;
-  $('metricDepthHint').textContent = medianDepth >= 3000 ? t('depthOk') : (medianDepth >= lowCut ? t('depthCaution') : t('depthLow', formatInt(lowCut)));
+  $('metricDepthHint').textContent = minDepth > 0
+    ? (medianDepth >= minDepth ? 'above cutoff' : `below ${formatInt(minDepth)}x`)
+    : 'median aligned';
 
   const evalPool = passDepth.length ? passDepth : site.samples;
   if (isPrime) {
@@ -1574,11 +1659,6 @@ function renderSummary() {
     $('metricMax').textContent = `${formatPct(topAny, 1)}%`;
     $('metricMaxHint').textContent = getSignalLabel(site.settings.signalMode);
   }
-
-  const warnEl = $('metricWarn');
-  warnEl.textContent = formatInt(warnings);
-  warnEl.classList.toggle('warn', warnings > 0);
-  $('metricWarnHint').textContent = warnings ? t('kpiReviewBelow') : t('kpiAllClear');
 }
 
 function renderDiagnostics() {
@@ -1593,11 +1673,10 @@ function renderDiagnostics() {
   if (limitedSamples.length) alerts.push(t('qcAlertLimit', limitedSamples.length));
   const lowDepthSamples = site.samples.filter((s) => s.qc.alignedReads < minDepth);
   if (lowDepthSamples.length && minDepth > 0) alerts.push(t('qcAlertLowDepth', lowDepthSamples.length, formatInt(minDepth)));
-  const modDepthSamples = site.samples.filter((s) => s.qc.alignedReads >= Math.max(100, minDepth) && s.qc.alignedReads < 3000);
-  if (modDepthSamples.length) alerts.push(t('qcAlertModDepth', modDepthSamples.length, formatInt(Math.max(100, minDepth))));
-  const highDropSamples = site.samples.filter((s) => s.qc.passedReads > 0 && (s.qc.lowIdentityReads + (s.qc.lowCoverageReads || 0)) / s.qc.passedReads > 0.10);
-  if (highDropSamples.length) {
-    alerts.push((state.results?.sites?.length || 1) > 1 ? t('qcAlertDropMulti', highDropSamples.length) : t('qcAlertDropSingle', highDropSamples.length));
+  const isMultiSite = (state.results?.sites?.length || 1) > 1;
+  if (!isMultiSite) {
+    const highDropSamples = site.samples.filter((s) => s.qc.passedReads > 0 && (s.qc.lowIdentityReads + (s.qc.lowCoverageReads || 0)) / s.qc.passedReads > 0.10);
+    if (highDropSamples.length) alerts.push(t('qcAlertDropSingle', highDropSamples.length));
   }
   const zeroEvalPe = site.samples.filter((s) => s.qc.primeSummary && s.qc.alignedReads > 0 && (s.qc.primeSummary.evaluableReads ?? s.qc.alignedReads) === 0);
   if (zeroEvalPe.length) {
@@ -1689,8 +1768,7 @@ function renderFigure() {
   els.figureWrap.innerHTML = `<div class="figure-stage"><div class="figure-canvas" id="figureCanvas">${svg}</div></div>`;
   applyFigureView();
   els.heatmapTitle.textContent = `${site.siteName}`;
-  const bgSubPrefix = state.lang === 'ko' ? '배경 -' : 'Bg -';
-  els.figureSubtitle.textContent = `${getSignalLabel(site.settings.signalMode)} · ${t('samplesCount', site.samples.length)} · ${site.reference.length} bp${activeCtrl ? ` · ${bgSubPrefix}${labelFor(activeCtrl)}` : ''}`;
+  els.figureSubtitle.textContent = `${getSignalLabel(site.settings.signalMode)} · ${t('samplesCount', site.samples.length)} · ${site.reference.length} bp${activeCtrl ? ` · Bg -${labelFor(activeCtrl)}` : ''}`;
   if (els.sortBtn) {
     els.sortBtn.textContent = `${state.sortByMax ? '✓ ' : ''}${t('toggleSortMax')}`;
   }
@@ -1759,15 +1837,22 @@ function applyFigureView(options = {}) {
   const size = currentFigureSize();
   if (!canvas || !size.width || !size.height) return;
   if (state.figureView.fit) {
-    const available = Math.max(260, els.figureWrap.clientWidth - 36);
+    const available = Math.max(260, els.figureWrap.clientWidth - 48);
     const rawScale = available / size.width;
     const minReadable = window.innerWidth < 640 ? 0.65 : 0.15;
     state.figureView.scale = clampFigureScale(Math.max(minReadable, Math.min(1.15, rawScale)));
   } else {
     state.figureView.scale = clampFigureScale(state.figureView.scale);
   }
-  canvas.style.width = `${Math.max(1, Math.round(size.width * state.figureView.scale))}px`;
-  canvas.style.minHeight = `${Math.max(1, Math.round(size.height * state.figureView.scale))}px`;
+  const scaledW = Math.max(1, Math.round(size.width * state.figureView.scale));
+  const scaledH = Math.max(1, Math.round(size.height * state.figureView.scale));
+  canvas.style.width = `${scaledW}px`;
+  canvas.style.minHeight = `${scaledH}px`;
+  const svg = canvas.querySelector('svg');
+  if (svg) {
+    svg.style.width = `${scaledW}px`;
+    svg.style.height = `${scaledH}px`;
+  }
   if (options.resetScroll) {
     els.figureWrap.scrollLeft = 0;
     els.figureWrap.scrollTop = 0;
@@ -1824,9 +1909,8 @@ function copyTsv(header, rows, buttonEl) {
 }
 
 function depthStatusPill(aligned, minDepth) {
-  const lowCut = Math.max(100, Number(minDepth) || 0);
-  if (aligned < lowCut) return `<span class="status-pill bad">${escapeHtml(t('depthLow', formatInt(lowCut)))}</span>`;
-  if (aligned < 3000) return `<span class="status-pill warn">${escapeHtml(t('depthCaution'))}</span>`;
+  const lowCut = Number(minDepth) || 0;
+  if (lowCut > 0 && aligned < lowCut) return `<span class="status-pill bad">${escapeHtml(t('depthLow', formatInt(lowCut)))}</span>`;
   return `<span class="status-pill good">${escapeHtml(t('depthOk'))}</span>`;
 }
 
@@ -2433,7 +2517,8 @@ function buildHtmlAlleleStrip(allele, site, range) {
       const insTxt = cell.insertionBefore.length <= 10 ? `+${cell.insertionBefore}` : `+${cell.insertionBefore.length}bp`;
       out += `<span class="ab-ins" title="ins${range.start - 1}:${escapeHtml(cell.insertionBefore)}">${escapeHtml(insTxt)}</span>`;
     }
-    const cls = cell.status === 'sub' ? 'ab-sub' : cell.status === 'del' ? 'ab-del' : cell.status === 'n' ? 'ab-n' : 'ab-wt';
+    const isUncov = cell.status === 'uncovered' || cell.displayBase === ' ';
+    const cls = cell.status === 'sub' ? 'ab-sub' : cell.status === 'del' ? 'ab-del' : cell.status === 'n' ? 'ab-n' : isUncov ? 'ab-uncov' : 'ab-wt';
     const tgtCls = targets.has(cell.pos) ? ' ab-target' : '';
     const ch = cell.displayBase === ' ' ? '·' : cell.displayBase;
     out += `<span class="${cls}${tgtCls}" title="Pos ${cell.pos} (Ref ${escapeHtml(cell.refBase)})">${escapeHtml(ch)}</span>`;
@@ -3219,10 +3304,16 @@ function clearRun() {
   clearTimeout(labelRenderTimer);
   clearTimeout(autosaveTimer);
   state.files = [];
+  state.fileListOpen = false;
   state.results = null;
+  state.activeTab = 'overview';
+  state.overviewSort = { key: 'sample', direction: 'asc' };
   state.searchQuery = '';
   state.hideLowDepth = false;
-  state.pinnedControlBySite.clear();
+  state.primeChartSortByPure = true;
+  state.primeChartMaxRows = 24;
+  state.alleleTopN = 12;
+  state.allelePadding = 8;
   state.lastRunSec = '';
   state.importedExtraSites = [];
   state.importedPrimaryRange = null;
@@ -3233,19 +3324,17 @@ function clearRun() {
   state.selectedSiteId = '';
   state.inspectedCell = null;
   state.sortByMax = false;
-  state.lastRunSec = '';
-  state.searchQuery = '';
-  state.hideLowDepth = false;
   state.indelScope = 'scoped';
   state.lastRulerClickPos = null;
   state.mutationFilterSample = '';
   state.mutationTargetOnly = false;
   state.figureView = { scale: 1, fit: true, dragging: false, dragX: 0, dragY: 0, scrollLeft: 0, scrollTop: 0 };
   state.log = [];
-  els.runName.value = 'Amplicon analysis run';
+  if (els.rulerModal) els.rulerModal.classList.remove('open');
+  els.runName.value = 'Amplicon analysis';
   els.siteName.value = 'Primary site';
-  els.referenceSeq.value = DEMO_REF;
-  els.targets.value = '16,19';
+  els.referenceSeq.value = '';
+  els.targets.value = '';
   els.targets.dataset.manualOverride = '';
   els.siteManifest.value = '';
   if (els.presetSelect) els.presetSelect.value = '';
@@ -3270,6 +3359,7 @@ function clearRun() {
   els.autoPair.checked = true;
   syncSignalModeOptions('custom');
   setProgress(0, '', '', false);
+  setDrawerOpen(false);
   updateAdvSummaryMeta();
   renderFiles();
   renderSummary();
@@ -3277,6 +3367,7 @@ function clearRun() {
   renderFigure();
   renderTab();
   renderLog();
+  if (window.innerWidth <= 1080) setMobilePane('setup');
   try { localStorage.removeItem(AUTOSAVE_KEY); } catch { /* ignore */ }
 }
 
@@ -3317,16 +3408,7 @@ function closeAllMenus(exceptEl = null) {
 }
 
 function bindEvents() {
-  // Language toggle
-  els.langSwitch.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-lang]');
-    if (!btn) return;
-    state.lang = btn.dataset.lang === 'ko' ? 'ko' : 'en';
-    saveLang(state.lang);
-    applyLanguage();
-  });
-
-  // Topbar examples selector & ZIP
+  // Topbar examples selector, Reset & ZIP
   els.exampleSelect.onchange = () => {
     const val = els.exampleSelect.value;
     els.exampleSelect.value = '';
@@ -3334,9 +3416,13 @@ function bindEvents() {
     else if (val === 'prime') loadPrimeDemo({ autoRun: true });
     else if (val === 'benchmark') loadPublicBenchmark({ autoRun: true });
   };
+  if (els.resetBtn) els.resetBtn.onclick = clearRun;
   els.topZipBtn.onclick = () => exportByKind('zip');
 
-  // Welcome quick-start actions
+  // Opening canvas actions
+  $('stagePickBtn')?.addEventListener('click', (e) => { e.stopPropagation(); els.fileInput.click(); });
+  $('stageFolderBtn')?.addEventListener('click', (e) => { e.stopPropagation(); els.folderInput.click(); });
+  $('stageCsvBtn')?.addEventListener('click', (e) => { e.stopPropagation(); els.settingCsvInput.click(); });
   $('welcomeBaseDemoBtn').onclick = () => loadDemo({ autoRun: true });
   $('welcomePrimeDemoBtn').onclick = () => loadPrimeDemo({ autoRun: true });
   $('welcomeBenchmarkBtn').onclick = () => loadPublicBenchmark({ autoRun: true });
@@ -3434,7 +3520,6 @@ function bindEvents() {
   // Preflight drawer & Run/Cancel
   els.preflightTrigger.onclick = () => setDrawerOpen(!state.drawerOpen);
   $('closeDrawerBtn').onclick = () => setDrawerOpen(false);
-  $('clearBtn').onclick = clearRun;
   els.runBtn.onclick = runAnalysis;
   els.cancelBtn.onclick = () => {
     state.cancelRequested = true;
@@ -3680,14 +3765,32 @@ function bindEvents() {
     c.onchange = onParamChange;
   });
 
-  // Dropzone
-  ['dragenter', 'dragover'].forEach((name) => els.drop.addEventListener(name, (e) => { e.preventDefault(); els.drop.classList.add('drag'); }));
-  ['dragleave', 'drop'].forEach((name) => els.drop.addEventListener(name, (e) => { e.preventDefault(); els.drop.classList.remove('drag'); }));
-  els.drop.addEventListener('drop', async (e) => addFiles(await collectFilesFromDataTransfer(e.dataTransfer)));
-  els.drop.addEventListener('click', () => els.fileInput.click());
-  els.drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); els.fileInput.click(); } });
+  // Dropzones (rail + main opening canvas)
+  const bindDropTarget = (targetEl) => {
+    if (!targetEl) return;
+    ['dragenter', 'dragover'].forEach((name) => targetEl.addEventListener(name, (e) => { e.preventDefault(); targetEl.classList.add('drag'); }));
+    targetEl.addEventListener('dragleave', (e) => {
+      if (e.relatedTarget && targetEl.contains(e.relatedTarget)) return;
+      targetEl.classList.remove('drag');
+    });
+    targetEl.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      targetEl.classList.remove('drag');
+      addFiles(await collectFilesFromDataTransfer(e.dataTransfer));
+    });
+    targetEl.addEventListener('click', (e) => { if (!e.target.closest('button')) els.fileInput.click(); });
+    if (targetEl.getAttribute('role') === 'button') {
+      targetEl.addEventListener('keydown', (e) => {
+        if (e.target !== targetEl) return;
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); els.fileInput.click(); }
+      });
+    }
+  };
+  bindDropTarget(els.drop);
+  bindDropTarget(els.stageDrop);
 
   els.fileList.addEventListener('click', (e) => {
+    if (state.processing) return;
     const btn = e.target.closest('[data-remove-file]');
     if (!btn) return;
     state.files.splice(Number(btn.dataset.removeFile), 1);
@@ -3786,10 +3889,16 @@ function bindEvents() {
   window.addEventListener('resize', () => {
     if (state.results && state.figureView.fit) applyFigureView();
   });
+  if (typeof ResizeObserver !== 'undefined' && els.figureWrap) {
+    new ResizeObserver(() => {
+      if (state.results && state.figureView.fit) applyFigureView();
+    }).observe(els.figureWrap);
+  }
 }
 
 function init() {
-  els.referenceSeq.value = DEMO_REF;
+  els.referenceSeq.value = '';
+  els.targets.value = '';
   setAssayTypeUi('custom');
   renderPresetSelect();
   try {
@@ -3799,7 +3908,13 @@ function init() {
   syncSignalModeOptions(els.assayType.value);
   bindEvents();
   setMobilePane('setup');
-  applyLanguage();
+  renderFiles();
+  updateAdvSummaryMeta();
+  renderSummary();
+  renderDiagnostics();
+  renderFigure();
+  renderTab();
+  renderLog();
 }
 
 init();

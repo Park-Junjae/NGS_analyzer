@@ -3,24 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Amplicon Analyzer v3.0 User Guide</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230c5c78'/%3E%3Ctext x='32' y='41' text-anchor='middle' font-family='Arial,sans-serif' font-weight='800' font-size='28' fill='%23ffffff'%3EAA%3C/text%3E%3C/svg%3E">
+  <title>Amplicon Analyzer Guide</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23111214'/%3E%3Crect x='14' y='34' width='7' height='16' rx='2' fill='%23ffffff'/%3E%3Crect x='24' y='16' width='7' height='34' rx='2' fill='%233b82f6'/%3E%3Crect x='34' y='24' width='7' height='26' rx='2' fill='%23ffffff'/%3E%3Crect x='44' y='28' width='7' height='22' rx='2' fill='%23f43f5e'/%3E%3C/svg%3E">
   <style>
     :root {
       color-scheme: light;
-      --bg-canvas: #f4f6f8;
+      --bg-canvas: #f7f7f5;
       --bg-surface: #ffffff;
-      --bg-recessed: #edf1f5;
-      --border: #d5dde6;
-      --border-subtle: #e6ecf2;
-      --ink: #0f172a;
-      --ink-secondary: #475569;
-      --ink-muted: #556476;
-      --accent: #0c5c78;
-      --accent-hover: #08475e;
-      --accent-tint: #e6f3f7;
-      --sans: Inter, "Pretendard Variable", Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", ui-sans-serif, system-ui, -apple-system, sans-serif;
-      --mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+      --bg-recessed: #efefe9;
+      --border: #dfdfd7;
+      --border-subtle: #ecece5;
+      --ink: #111214;
+      --ink-secondary: #474a52;
+      --ink-muted: #636771;
+      --cta: #111214;
+      --cta-hover: #262930;
+      --accent: #1d4ed8;
+      --accent-tint: #eff4ff;
+      --sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+      --mono: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;
     }
     * { box-sizing: border-box; }
     body {
@@ -28,20 +32,21 @@
       background: var(--bg-canvas);
       color: var(--ink);
       font-family: var(--sans);
-      font-size: 15px;
+      font-size: 14px;
       line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
     }
     .topbar {
       position: sticky;
       top: 0;
       z-index: 20;
-      min-height: 50px;
+      min-height: 52px;
       background: var(--bg-surface);
       border-bottom: 1px solid var(--border);
     }
-    .topbar-inner, main { width: min(880px, calc(100% - 32px)); margin: 0 auto; }
+    .topbar-inner, main { width: min(860px, calc(100% - 32px)); margin: 0 auto; }
     .topbar-inner {
-      min-height: 50px;
+      min-height: 52px;
       padding: 6px 0;
       display: flex;
       align-items: center;
@@ -49,118 +54,122 @@
       gap: 12px;
       flex-wrap: wrap;
     }
-    .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); font-weight: 700; font-size: 17px; text-decoration: none; }
-    .brand-mark { width: 26px; height: 26px; border-radius: 6px; background: var(--accent); color: #fff; font-size: 13px; font-weight: 700; display: grid; place-items: center; }
+    .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); font-weight: 700; font-size: 16px; letter-spacing: -0.025em; text-decoration: none; }
     .open-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      height: 34px;
-      padding: 0 14px;
+      height: 32px;
+      padding: 0 13px;
       border-radius: 6px;
-      background: var(--accent);
+      background: var(--cta);
       color: #ffffff;
       font-size: 13px;
       font-weight: 600;
       text-decoration: none;
     }
-    .open-btn:hover { background: var(--accent-hover); }
-    main { padding: 32px 0 56px; display: grid; gap: 24px; }
-    h1 { margin: 0 0 8px; font-size: 28px; font-weight: 750; letter-spacing: -0.025em; line-height: 1.2; }
-    h2 { margin: 0 0 10px; font-size: 18px; font-weight: 700; letter-spacing: -0.015em; }
+    .open-btn:hover { background: var(--cta-hover); }
+    main { padding: 36px 0 64px; display: grid; gap: 28px; }
+    h1 { margin: 0 0 8px; font-size: clamp(26px, 3vw, 34px); font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; }
+    h2 { margin: 0 0 10px; font-size: 16px; font-weight: 700; letter-spacing: -0.015em; }
     p, li { color: var(--ink-secondary); max-width: 65ch; }
     p { margin: 0 0 10px; }
     ul, ol { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
     section {
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 20px 22px;
+      border-top: 1px solid var(--border);
+      padding-top: 22px;
     }
     code {
       font-family: var(--mono);
       font-size: 13px;
       background: var(--bg-recessed);
-      border: 1px solid var(--border-subtle);
       border-radius: 4px;
       padding: 1px 5px;
       color: var(--ink);
     }
-    .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
-    th, td { border-bottom: 1px solid var(--border-subtle); padding: 9px 10px; text-align: left; vertical-align: top; }
-    th { background: var(--bg-canvas); color: var(--ink-secondary); font-weight: 650; }
+    .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+    th, td { border-bottom: 1px solid var(--border-subtle); padding: 9px 12px; text-align: left; vertical-align: top; }
+    th { background: var(--bg-canvas); color: var(--ink-secondary); font-weight: 600; }
+    tbody tr:last-child td { border-bottom: 0; }
     .note {
-      border-left: 4px solid var(--accent);
+      border-left: 3px solid var(--accent);
       background: var(--accent-tint);
-      color: #083d50;
-      padding: 11px 14px;
+      color: #17347a;
+      padding: 10px 14px;
       border-radius: 6px;
       margin-top: 12px;
-      font-size: 14px;
+      font-size: 13px;
     }
   </style>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="../index.html"><span class="brand-mark">AA</span> Amplicon Analyzer v3.0</a>
+      <a class="brand" href="../index.html">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2" y="12" width="3.5" height="9" rx="1.2" fill="#111214"/>
+          <rect x="7.5" y="4" width="3.5" height="17" rx="1.2" fill="#1d4ed8"/>
+          <rect x="13" y="8" width="3.5" height="13" rx="1.2" fill="#111214"/>
+          <rect x="18.5" y="10" width="3.5" height="11" rx="1.2" fill="#be123c"/>
+        </svg>
+        Amplicon Analyzer
+      </a>
       <a class="open-btn" href="../index.html">Open analyzer</a>
     </div>
   </header>
 
   <main>
     <header>
-      <h1>Amplicon Analyzer v3.0 user guide</h1>
-      <p>Browser-native amplicon sequencing quantification for Base Editing (Cas CBE/ABE, TALE/TALED/DdCBE), Prime Editing (substitutions, insertions, and deletions), and CRISPR indels. All alignment and calling run locally inside a Web Worker with zero data upload.</p>
+      <h1>User guide</h1>
+      <p>Amplicon sequencing quantification for Base Editing (Cas CBE/ABE, TALE/TALED/DdCBE), Prime Editing (substitutions, insertions, and deletions), and CRISPR indels.</p>
     </header>
 
     <section>
-      <h2>Three-step workflow</h2>
+      <h2>Quick start</h2>
       <ol>
-        <li><strong>Configure your assay</strong>: Pick <em>Custom</em>, <em>Cas</em>, <em>TALE</em>, or <em>Prime</em> in the left rail, paste the WT reference amplicon (full amplicons or short 35-60 bp local regions both work), and click bases on the interactive ruler or load a Setting CSV. Switch the topbar toggle between <strong>한국어</strong> and <strong>EN</strong> anytime.</li>
-        <li><strong>Add FASTQ files</strong>: Drop <code>.fastq</code>, <code>.fastq.gz</code>, joined <code>.fastqjoin</code> files, an entire 96-well folder, or a Setting CSV onto the dropzone. Hidden macOS archive metadata (<code>__MACOSX/</code>, <code>._*</code>) is ignored automatically.</li>
-        <li><strong>Run and explore</strong>: Click <strong>Run analysis</strong> (or press <code>Ctrl+Enter</code>). Filter low-depth wells, mask candidate endogenous SNPs in one click, copy a Prism-ready target matrix, or export the complete UTF-8 Excel-safe ZIP bundle.</li>
+        <li><strong>Configure assay</strong>: Choose <em>Custom</em>, <em>Cas</em>, <em>TALE</em>, or <em>Prime</em>, paste your WT reference sequence (full amplicon or 35–60 bp local region), and set target positions or load a Setting CSV.</li>
+        <li><strong>Add FASTQ files</strong>: Drop <code>.fastq</code>, <code>.fastq.gz</code>, joined <code>.fastqjoin</code> files, or a 96-well plate folder directly onto the canvas. macOS archive metadata (<code>__MACOSX/</code>, <code>._*</code>) is skipped automatically.</li>
+        <li><strong>Run and export</strong>: Click <strong>Run analysis</strong> (or <code>Ctrl+Enter</code>). Filter low-depth wells, mask candidate endogenous SNPs in one click, copy a Prism-ready target matrix, or download the ZIP bundle. Use <strong>Reset</strong> in the top bar anytime to clear the workspace.</li>
       </ol>
     </section>
 
     <section>
-      <h2>Base Editing, TALED, and Prime Editing highlights (v3.0)</h2>
+      <h2>Key capabilities</h2>
       <ul>
-        <li><strong>Dual-strand TALED and DdCBE purity</strong>: Select <code>A&gt;G + T&gt;C (TALED)</code> or <code>C&gt;T + G&gt;A (DdCBE)</code> under Expected base edit so both strands count as intended edits instead of penalizing opposite-strand edits as byproducts. Switch the heatmap signal to <em>Expected base edit</em> to plot pure conversion rates.</li>
-        <li><strong>Dual-Reference Prime Editing alignment</strong>: Paste the intended edited sequence (full amplicon or short local sequence) or compact edit tokens (<code>C45T</code>, <code>52insATG</code>, <code>del61-63</code>). Dual-Ref alignment accurately recovers large insertions and deletions (+1 to +300 bp, -1 to -300 bp) without flank clipping.</li>
-        <li><strong>One-click pegRNA scaffold presets and endogenous SNP masking</strong>: Fill SpCas9 WT or FE scaffold sequences with one click to measure RT readthrough. When a high-frequency non-intended substitution appears inside the PE window (such as a heterozygous endogenous SNP), Overview surfaces a one-click <em>Mask pos X</em> button.</li>
-        <li><strong>Fast multiplexed 9-mer prefiltering</strong>: Unrelated co-amplified reads in multiplexed pools are skipped safely before Gotoh DP (20x+ faster on 96-well multiplexed runs) while preserving bit-exact aligned read counts.</li>
-        <li><strong>Persistent 96-well sample labeling</strong>: Custom labels applied in the <em>Samples</em> tab (supporting 2-column <code>SampleID [TAB] Label</code> paste from Excel) are preserved across re-runs of the same samples.</li>
+        <li><strong>Dual-strand TALED and DdCBE purity</strong>: Choose <code>A&gt;G + T&gt;C (TALED)</code> or <code>C&gt;T + G&gt;A (DdCBE)</code> under Expected base edit so edits on either strand count as intended rather than byproducts.</li>
+        <li><strong>Dual-Reference Prime Editing</strong>: Paste the intended edited sequence or compact edit tokens (<code>C45T</code>, <code>52insATG</code>, <code>del61-63</code>). Dual-Ref alignment accurately recovers large insertions and deletions (+1 to +300 bp, -1 to -300 bp) without flank clipping, regardless of strand orientation.</li>
+        <li><strong>One-click pegRNA scaffold presets and SNP masking</strong>: Fill SpCas9 WT or FE scaffold sequences with one click to track RT scaffold incorporation. High-frequency non-intended substitutions inside the PE window surface a one-click <em>Mask pos X</em> button.</li>
+        <li><strong>Fast multiplexed prefiltering</strong>: Off-locus reads in multiplexed amplicon pools are rejected before Gotoh DP using a dual-stage 9-mer / diagonal 7-mer filter while preserving bit-exact aligned counts.</li>
+        <li><strong>Persistent 96-well sample labeling</strong>: Paste <code>SampleID [TAB] Label</code> from Excel in the <em>Samples</em> tab; custom labels stay attached when you re-run the same samples.</li>
       </ul>
     </section>
 
     <section>
-      <h2>Accuracy gates and depth tiers</h2>
+      <h2>Alignment and calling parameters</h2>
       <ul>
-        <li><strong>Alignment</strong>: Gotoh affine-gap semi-global DP (<code>match +2</code>, <code>mismatch -2</code>, <code>gapOpen -6</code>, <code>gapExtend -1</code>) with canonical homopolymer left-alignment, gap-compressed identity (default 80%), and non-N reference coverage (default 70%) to exclude primer dimers while retaining large internal deletions.</li>
-        <li><strong>Paired-end merging</strong>: Edgar and Flyvbjerg (2015) Bayesian Phred consensus with dovetail adapter trimming, narrow overlap indel rescue, and lane-exact R1/R2 pairing.</li>
-        <li><strong>Two-tier depth flags</strong>: Wells below the cutoff (default <code>&lt;100x</code>) are dimmed in tables and Prime charts and excluded from top-hit KPIs; wells between <code>100x</code> and <code>3,000x</code> carry a moderate-depth caution indicator.</li>
+        <li><strong>Gotoh affine-gap semi-global alignment</strong>: <code>match +2</code>, <code>mismatch -2</code>, <code>gapOpen -6</code>, <code>gapExtend -1</code>, with homopolymer left-alignment, gap-compressed identity (default 80%), and non-N reference coverage (default 70%).</li>
+        <li><strong>Paired-end merging</strong>: Bayesian Phred consensus with dovetail adapter trimming, narrow overlap indel rescue, and lane-exact R1/R2 pairing.</li>
+        <li><strong>Low-depth filtering</strong>: Wells below the configured cutoff (default <code>100x</code>) are dimmed in tables and Prime charts, excluded from top-hit summary stats, and can be hidden with one click.</li>
       </ul>
-      <div class="note"><strong>Note on legacy MAUND CSVs:</strong> <code>summary.mutations.csv</code> and <code>summary.nonX_per_pos.mutations.csv</code> count non-indel substitutions only. They report 0% on Prime Editing insertions and deletions, and <code>summary.mutations.csv</code> tracks C/G bases only. Always use <code>sample_summary.csv</code> for Prime Editing, ABE, and TALED datasets.</div>
+      <div class="note"><strong>Legacy CSVs:</strong> <code>summary.mutations.csv</code> and <code>summary.nonX_per_pos.mutations.csv</code> count non-indel substitutions only (0% on PE indels; C/G bases only in <code>summary.mutations.csv</code>). Use <code>sample_summary.csv</code> for Prime Editing, ABE, and TALED.</div>
     </section>
 
     <section>
       <h2>Export files</h2>
       <div class="table-scroll">
-      <table>
-        <thead><tr><th>File</th><th>Contents</th></tr></thead>
-        <tbody>
-          <tr><td><code>&lt;run&gt;_bundle.zip</code></td><td>All Excel-safe UTF-8 BOM CSV tables, per-site SVGs, JSON metadata, and Markdown/HTML reports.</td></tr>
-          <tr><td><code>sample_summary.csv</code></td><td>One row per sample with aligned depth, target max/mean/indel %, A&gt;G/T&gt;C/C&gt;T/G&gt;A %, BE purity, Prime read-level outcomes with Wilson 95% CI, and scoped indel breakdown.</td></tr>
-          <tr><td><code>indel_events_table.csv</code></td><td>Top deletion and insertion events per sample with exact coordinates, sequence, intended flag, and frameshift class.</td></tr>
-          <tr><td><code>amplicon_mutation_heatmap*.svg/.png</code></td><td>Publication-ready mutation heatmap (supports both active window crop and full amplicon exports).</td></tr>
-          <tr><td><code>prime_editing_summary_*.svg/.png</code></td><td>Stacked Prime Editing efficiency bar chart with visible evaluable read counts (<code>n</code>) and low-depth filtering.</td></tr>
-          <tr><td><code>allele_report_*.svg/.png</code></td><td>Alignment-projected allele spectrum with inline <code>+N</code> insertion markers.</td></tr>
-        </tbody>
-      </table>
+        <table>
+          <thead><tr><th>File</th><th>Contents</th></tr></thead>
+          <tbody>
+            <tr><td><code>&lt;run&gt;_bundle.zip</code></td><td>UTF-8 BOM CSV tables, per-site SVGs, JSON metadata, and Markdown/HTML reports.</td></tr>
+            <tr><td><code>sample_summary.csv</code></td><td>One row per sample: aligned depth, target max/mean/indel %, A&gt;G/T&gt;C/C&gt;T/G&gt;A %, BE purity, Prime read-level outcomes with Wilson 95% CI, and scoped indels.</td></tr>
+            <tr><td><code>indel_events_table.csv</code></td><td>Top deletion and insertion events per sample with coordinates, sequence, intended flag, and frameshift class.</td></tr>
+            <tr><td><code>amplicon_mutation_heatmap*.svg/.png</code></td><td>Mutation heatmap supporting both active cropped window and full amplicon exports.</td></tr>
+            <tr><td><code>prime_editing_summary_*.svg/.png</code></td><td>Stacked Prime Editing efficiency chart with evaluable read counts (<code>n</code>) and low-depth filtering.</td></tr>
+            <tr><td><code>allele_report_*.svg/.png</code></td><td>Alignment-projected allele spectrum with inline <code>+N</code> insertion markers.</td></tr>
+          </tbody>
+        </table>
       </div>
-      <p class="note">Verification commands: <code>node tools/test-suite.mjs</code> · <code>node tools/validate-paired-end.mjs</code> · <code>node tools/amplicon-analyzer-benchmark.mjs benchmarks/public/crispresso2_base_editor/config.json</code></p>
     </section>
   </main>
 </body>

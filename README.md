@@ -10,9 +10,8 @@ https://park-junjae.github.io/NGS_analyzer/
 
 ## Key Features (v3.0)
 
-- **Redesigned Optical-Bench Workspace & Bilingual UI (`한국어 / EN`)**:
-  - Clean split-pane layout (`index.html`, `src/styles.css`, `src/i18n.js`) with a pinned Run/Preflight footer, collapsible Advanced QC & Multi-site drawers, adaptive-height heatmap (auto-cropped & auto-fitted with zero clipping), and mobile `Setup | Results` switcher.
-  - Instant `한국어 / EN` interface toggle while preserving canonical biochemical/bioinformatics terms (`Phred Q`, `A>G / T>C`, `Wilson 95% CI`, `TALE spacer`, `Indel`).
+- **Clean Workspace & Top-Level Reset**:
+  - Split-pane layout (`index.html`, `src/styles.css`) with an open drag-and-drop starting canvas, top-level one-click `Reset` button, collapsible QC & Multi-site drawers, adaptive-height heatmap, and mobile `Setup | Results` switcher.
 - **Wet-Lab Base Editing & TALED Upgrades**:
   - **Dual-strand `A>G+T>C` (TALED) & `C>T+G>A` (DdCBE)** expected-edit support in both heatmap signal (`Expected base edit`) and read-level Product Purity (eliminating false opposite-strand byproduct penalties).
   - **1-click Copy Target Matrix (Prism/Excel)**, **Peak target edit %** alongside pooled window %, **Control pinning** in Overview, **TALE spacer `1..N` coordinates** on an expandable interactive ruler, and **persistent 96-well sample labeling** (`SampleID [TAB] Label` paste preserved across re-runs).
@@ -26,7 +25,7 @@ https://park-junjae.github.io/NGS_analyzer/
 
 ## Validation & Automated Testing
 
-Run the comprehensive 48-test unit, oracle, Prime Dual-Reference, dual-strand TALED, security, and export test suite:
+Run the comprehensive 49-test unit, oracle, Prime Dual-Reference, dual-strand TALED, security, and export test suite:
 
 ```text
 node tools/test-suite.mjs
@@ -53,7 +52,6 @@ node tools/validate-paired-end.mjs
 |   |-- core.js
 |   |-- worker.js
 |   |-- app.js
-|   |-- i18n.js
 |   |-- styles.css
 |   `-- zip.js
 |-- docs/

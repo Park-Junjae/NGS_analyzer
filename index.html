@@ -3,41 +3,45 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Amplicon Analyzer v3.0</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230c5c78'/%3E%3Ctext x='32' y='41' text-anchor='middle' font-family='Arial,sans-serif' font-weight='800' font-size='28' fill='%23ffffff'%3EAA%3C/text%3E%3C/svg%3E">
+  <title>Amplicon Analyzer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23111214'/%3E%3Crect x='14' y='34' width='7' height='16' rx='2' fill='%23ffffff'/%3E%3Crect x='24' y='16' width='7' height='34' rx='2' fill='%233b82f6'/%3E%3Crect x='34' y='24' width='7' height='26' rx='2' fill='%23ffffff'/%3E%3Crect x='44' y='28' width='7' height='22' rx='2' fill='%23f43f5e'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./src/styles.css">
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">AA</div>
-        <h1 class="brand-title">Amplicon Analyzer <span class="brand-version">v3.0</span></h1>
+        <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2" y="12" width="3.5" height="9" rx="1.2" fill="#111214"/>
+          <rect x="7.5" y="4" width="3.5" height="17" rx="1.2" fill="#1d4ed8"/>
+          <rect x="13" y="8" width="3.5" height="13" rx="1.2" fill="#111214"/>
+          <rect x="18.5" y="10" width="3.5" height="11" rx="1.2" fill="#be123c"/>
+        </svg>
+        <h1 class="brand-title">Amplicon Analyzer</h1>
       </div>
 
       <div class="topbar-actions">
-        <div class="segmented" id="langSwitch" role="radiogroup" aria-label="Interface language">
-          <button class="seg-opt" type="button" role="radio" data-lang="ko" aria-checked="false">한국어</button>
-          <button class="seg-opt active" type="button" role="radio" data-lang="en" aria-checked="true">EN</button>
-        </div>
-
         <select id="exampleSelect" class="top-select" aria-label="Load example dataset">
-          <option value="" data-i18n="examplesPlaceholder">Examples...</option>
-          <option value="base" data-i18n="exBaseDemo">Base editing demo (4 samples)</option>
-          <option value="prime" data-i18n="exPrimeDemo">Prime editing demo (-5 bp + scaffold)</option>
-          <option value="benchmark" data-i18n="exBenchmark">CRISPResso2 EMX1 benchmark (25k reads)</option>
+          <option value="">Examples</option>
+          <option value="base">Base editing (4 samples)</option>
+          <option value="prime">Prime editing (-5 bp)</option>
+          <option value="benchmark">EMX1 benchmark (25k reads)</option>
         </select>
 
-        <button class="btn primary compact" id="topZipBtn" type="button" disabled data-i18n="downloadZip">Download ZIP</button>
-        <a class="top-link" href="docs/user_guide.html" data-i18n="userGuide">User guide</a>
+        <button class="btn compact" id="resetBtn" type="button" title="Clear files, inputs, and results">Reset</button>
+        <button class="btn primary compact" id="topZipBtn" type="button" disabled>Download ZIP</button>
+        <a class="top-link" href="docs/user_guide.html">Guide</a>
       </div>
     </div>
   </header>
 
   <nav class="mobile-switcher" aria-label="Workspace view">
     <div class="segmented full" role="tablist">
-      <button class="seg-opt active" id="mobSetupBtn" type="button" role="tab" aria-selected="true" data-mobile-pane="setup" data-i18n="mobileSetup">Setup</button>
-      <button class="seg-opt" id="mobResultsBtn" type="button" role="tab" aria-selected="false" data-mobile-pane="results" data-i18n="mobileResults">Results</button>
+      <button class="seg-opt active" id="mobSetupBtn" type="button" role="tab" aria-selected="true" data-mobile-pane="setup">Setup</button>
+      <button class="seg-opt" id="mobResultsBtn" type="button" role="tab" aria-selected="false" data-mobile-pane="results">Results</button>
     </div>
   </nav>
 
@@ -48,12 +52,12 @@
         <!-- Section 1: Assay & Target -->
         <section class="rail-section">
           <div class="field">
-            <label data-i18n="assayLabel">Assay mode</label>
+            <label>Assay</label>
             <div class="segmented full" id="assaySegment" role="radiogroup" aria-label="Assay mode">
-              <button class="seg-opt active" type="button" role="radio" data-assay="custom" aria-checked="true" data-i18n="assayCustom">Custom</button>
-              <button class="seg-opt" type="button" role="radio" data-assay="cas" aria-checked="false" data-i18n="assayCas">Cas</button>
-              <button class="seg-opt" type="button" role="radio" data-assay="tale" aria-checked="false" data-i18n="assayTale">TALE</button>
-              <button class="seg-opt" type="button" role="radio" data-assay="prime" aria-checked="false" data-i18n="assayPrime">Prime</button>
+              <button class="seg-opt active" type="button" role="radio" data-assay="custom" aria-checked="true">Custom</button>
+              <button class="seg-opt" type="button" role="radio" data-assay="cas" aria-checked="false">Cas</button>
+              <button class="seg-opt" type="button" role="radio" data-assay="tale" aria-checked="false">TALE</button>
+              <button class="seg-opt" type="button" role="radio" data-assay="prime" aria-checked="false">Prime</button>
             </div>
             <select id="assayType" class="sr-only" aria-hidden="true" tabindex="-1">
               <option value="custom">Custom</option>
@@ -65,29 +69,29 @@
 
           <div class="preset-row">
             <select id="presetSelect" aria-label="Saved presets">
-              <option value="" data-i18n="presetsPlaceholder">Saved presets...</option>
+              <option value="">Presets</option>
             </select>
-            <button class="btn compact" id="savePresetBtn" type="button" data-i18n="savePreset">Save</button>
-            <button class="btn compact" id="deletePresetBtn" type="button" data-i18n="delPreset">Delete</button>
+            <button class="btn compact" id="savePresetBtn" type="button">Save</button>
+            <button class="btn compact subtle" id="deletePresetBtn" type="button">Delete</button>
           </div>
 
           <div class="field">
             <div class="field-label-row">
-              <label for="referenceSeq" data-i18n="refLabel">Reference amplicon sequence</label>
-              <button class="chip-action" id="expandRulerBtn" type="button" data-i18n="expandRuler">Expand</button>
+              <label for="referenceSeq">Reference sequence</label>
+              <button class="text-action" id="expandRulerBtn" type="button">Expand ruler</button>
             </div>
-            <textarea id="referenceSeq" spellcheck="false"></textarea>
+            <textarea id="referenceSeq" spellcheck="false" placeholder="Paste WT reference amplicon (5' -> 3')"></textarea>
             <div id="refRuler" class="ruler-box" aria-label="Interactive amplicon ruler"></div>
           </div>
 
           <div id="assayFields"></div>
 
           <div class="field" id="expectedEditField">
-            <label for="expectedEdit" data-i18n="expectedEdit">Expected base edit</label>
+            <label for="expectedEdit">Expected base edit</label>
             <select id="expectedEdit">
-              <option value="" data-i18n="expectedNone">None / any substitution</option>
-              <option value="A>G+T>C" data-i18n="expectedTaled">A&gt;G + T&gt;C (TALED dual-strand)</option>
-              <option value="C>T+G>A" data-i18n="expectedDdcbe">C&gt;T + G&gt;A (DdCBE dual-strand)</option>
+              <option value="">Any substitution</option>
+              <option value="A>G+T>C">A&gt;G + T&gt;C (TALED dual-strand)</option>
+              <option value="C>T+G>A">C&gt;T + G&gt;A (DdCBE dual-strand)</option>
               <option value="C>T">C&gt;T (CBE)</option>
               <option value="G>A">G&gt;A (CBE opposite strand)</option>
               <option value="A>G">A&gt;G (ABE)</option>
@@ -104,21 +108,21 @@
           </div>
 
           <div class="field" id="targetsField">
-            <label for="targets" data-i18n="targetsLabel">Target positions (1-based)</label>
-            <input id="targets" value="16,19" placeholder="e.g. 16,19 or 16-23">
+            <label for="targets">Target positions (1-based)</label>
+            <input id="targets" value="" placeholder="e.g. 16,19 or 16-23">
           </div>
         </section>
 
         <!-- Section 2: FASTQ Files -->
         <section class="rail-section">
           <div class="section-head">
-            <h2 data-i18n="filesHeading">FASTQ files</h2>
+            <h2>FASTQ files</h2>
             <span class="section-meta tabular" id="fileBadge">0 files</span>
           </div>
 
           <div id="drop" class="dropzone" role="button" tabindex="0">
-            <strong data-i18n="dropTitle">Drop FASTQ, folder, or Setting CSV</strong>
-            <span data-i18n="dropSub">Supports .fastq, .fastq.gz, joined text, and nested folders</span>
+            <strong>Drop FASTQ, folder, or Setting CSV</strong>
+            <span>.fastq, .fastq.gz, joined reads, or plate folder</span>
           </div>
 
           <input id="fileInput" class="sr-only" type="file" multiple accept=".fastq,.fq,.fastq.gz,.fq.gz,.fastjoin,.fastjoin.gz,.fastqjoin,.fastqjoin.gz,.fqjoin,.fqjoin.gz,.join,.join.gz,.txt,.txt.gz,.csv">
@@ -126,140 +130,139 @@
           <input id="settingCsvInput" class="sr-only" type="file" accept=".csv,text/csv">
 
           <div class="file-actions">
-            <button class="btn compact" id="pickBtn" type="button" data-i18n="chooseFiles">Files</button>
-            <button class="btn compact" id="folderBtn" type="button" data-i18n="chooseFolder">Folder</button>
-            <button class="btn compact" id="settingCsvBtn" type="button" data-i18n="importCsv">Setting CSV</button>
-            <button class="btn compact subtle" id="clearFilesBtn" type="button" style="display:none" data-i18n="clearFiles">Clear</button>
+            <button class="btn compact" id="pickBtn" type="button">Files</button>
+            <button class="btn compact" id="folderBtn" type="button">Folder</button>
+            <button class="btn compact" id="settingCsvBtn" type="button">Setting CSV</button>
+            <button class="btn compact subtle" id="clearFilesBtn" type="button" style="display:none">Clear</button>
           </div>
 
           <div id="fileSummaryBar" class="file-summary-bar" style="display:none">
             <span id="fileSummaryText"></span>
-            <button class="chip-action" id="toggleFileListBtn" type="button" data-i18n="showFileList">Show file list</button>
+            <button class="text-action" id="toggleFileListBtn" type="button">Show list</button>
           </div>
           <div id="fileList" class="file-list collapsed"></div>
         </section>
 
-        <!-- Section 3: Collapsible Advanced QC & Multi-Site -->
+        <!-- Section 3: Collapsible Settings & Multi-Site -->
         <details class="accordion" id="advAccordion">
           <summary>
-            <span class="acc-title" data-i18n="advHeading">Advanced QC &amp; alignment</span>
-            <span class="acc-meta" id="advSummaryMeta" data-i18n="advDefault">Defaults</span>
+            <span class="acc-title">QC &amp; alignment</span>
+            <span class="acc-meta" id="advSummaryMeta">Defaults</span>
           </summary>
           <div class="acc-body">
             <div class="inline-2">
               <div class="field">
-                <label for="runName" data-i18n="runName">Run name</label>
-                <input id="runName" value="Amplicon analysis run">
+                <label for="runName">Run name</label>
+                <input id="runName" value="Amplicon analysis">
               </div>
               <div class="field">
-                <label for="siteName" data-i18n="siteName">Site name</label>
-                <input id="siteName" value="Primary site" placeholder="e.g. HEK3, ND1">
+                <label for="siteName">Site name</label>
+                <input id="siteName" value="Primary site" placeholder="e.g. HEK3, AAVS1">
               </div>
             </div>
 
             <div class="inline-2">
               <div class="field">
-                <label for="minDepth" data-i18n="minDepth">Low-depth cutoff</label>
+                <label for="minDepth">Low-depth cutoff</label>
                 <input id="minDepth" type="number" min="0" step="1" value="100">
               </div>
               <div class="field">
-                <label for="minQ" data-i18n="minQ">Min read mean Q</label>
+                <label for="minQ">Min mean Q</label>
                 <input id="minQ" type="number" min="0" max="45" step="1" value="20">
               </div>
             </div>
 
             <div class="inline-2">
               <div class="field">
-                <label for="minIdentity" data-i18n="minIdentity">Min identity (%)</label>
+                <label for="minIdentity">Min identity (%)</label>
                 <input id="minIdentity" type="number" min="0" max="100" step="0.5" value="80">
               </div>
               <div class="field">
-                <label for="minCoverage" data-i18n="minCoverage">Min ref coverage (%)</label>
+                <label for="minCoverage">Min coverage (%)</label>
                 <input id="minCoverage" type="number" min="0" max="100" step="1" value="70">
               </div>
             </div>
 
             <div class="inline-2">
               <div class="field">
-                <label for="minBaseQ" data-i18n="minBaseQ">Min base Q mask</label>
+                <label for="minBaseQ">Min base Q mask</label>
                 <input id="minBaseQ" type="number" min="0" max="45" step="1" value="0">
               </div>
               <div class="field">
-                <label for="trimQ" data-i18n="trimQ">3' Mott trim Q</label>
+                <label for="trimQ">3' Mott trim Q</label>
                 <input id="trimQ" type="number" min="0" max="40" step="1" value="0">
               </div>
             </div>
 
             <div class="inline-2">
               <div class="field">
-                <label for="minLen" data-i18n="minLen">Min read length</label>
+                <label for="minLen">Min read length</label>
                 <input id="minLen" type="number" min="1" step="1" value="30">
               </div>
               <div class="field">
-                <label for="readLimit" data-i18n="readLimit">Read limit / sample</label>
+                <label for="readLimit">Read limit / sample</label>
                 <input id="readLimit" type="number" min="0" step="100" placeholder="All reads">
               </div>
             </div>
 
             <div class="inline-2">
               <div class="field">
-                <label for="sampleStart" data-i18n="sampleStart">First sample #</label>
+                <label for="sampleStart">First sample #</label>
                 <input id="sampleStart" type="number" min="0" step="1" placeholder="All">
               </div>
               <div class="field">
-                <label for="sampleEnd" data-i18n="sampleEnd">Last sample #</label>
+                <label for="sampleEnd">Last sample #</label>
                 <input id="sampleEnd" type="number" min="0" step="1" placeholder="All">
               </div>
             </div>
 
             <div class="field">
-              <label for="expectedSampleCount" data-i18n="expectedSampleCount">Expected samples</label>
+              <label for="expectedSampleCount">Expected samples</label>
               <input id="expectedSampleCount" type="number" min="1" step="1" placeholder="Optional">
             </div>
 
-            <label class="check-row"><input id="dropN" type="checkbox" checked><span data-i18n="dropN">Exclude reads with N bases</span></label>
-            <label class="check-row"><input id="autoPair" type="checkbox" checked><span data-i18n="autoPair">Auto-pair R1/R2 files</span></label>
+            <label class="check-row"><input id="dropN" type="checkbox" checked><span>Exclude reads with N bases</span></label>
+            <label class="check-row"><input id="autoPair" type="checkbox" checked><span>Auto-pair R1/R2 files</span></label>
 
             <div class="file-actions">
-              <button class="btn compact" id="settingTemplateBtn" type="button" data-i18n="downloadTemplate">Setting CSV template</button>
-              <button class="btn compact subtle" id="clearBtn" type="button" data-i18n="resetAll">Reset workspace</button>
+              <button class="btn compact" id="settingTemplateBtn" type="button">Setting CSV template</button>
             </div>
           </div>
         </details>
 
         <details class="accordion" id="multiSiteAccordion">
           <summary>
-            <span class="acc-title" data-i18n="multiSiteHeading">Multi-site &amp; routing</span>
+            <span class="acc-title">Multi-site routing</span>
             <span class="acc-meta" id="multiSiteMeta">1 site</span>
           </summary>
           <div class="acc-body">
             <div class="field">
-              <label for="siteManifest" data-i18n="additionalSites">Additional sites (optional)</label>
+              <label for="siteManifest">Additional sites</label>
               <textarea id="siteManifest" class="short" spellcheck="false" placeholder="site_B, ACGT..., 16-23&#10;site_C, ACGT..., 12,18,22"></textarea>
             </div>
             <div class="field" id="routingField">
-              <label for="routingMode" data-i18n="routingMode">Multi-site sample routing</label>
+              <label for="routingMode">Sample routing</label>
               <select id="routingMode">
-                <option value="auto" data-i18n="routeAuto">Auto-match multiplexed loci (7-mer)</option>
-                <option value="range" data-i18n="routeRange">Use per-site sample number range</option>
-                <option value="all" data-i18n="routeAll">Align every sample against every site</option>
+                <option value="auto">Auto-match multiplexed loci (7-mer)</option>
+                <option value="range">Per-site sample number range</option>
+                <option value="all">Align every sample to every site</option>
               </select>
             </div>
           </div>
         </details>
       </div>
 
-      <!-- Pinned Sticky Footer: Preflight + Progress + Run CTA -->
+      <!-- Pinned Sticky Footer -->
       <div class="rail-footer">
-        <div id="preflightDrawer" class="preflight-drawer" role="region" aria-label="Preflight details and run log">
+        <div id="preflightDrawer" class="preflight-drawer" role="region" aria-label="Run details and log">
           <div class="section-head">
-            <h2 data-i18n="preflightDrawerTitle">Preflight &amp; run log</h2>
-            <button class="btn compact subtle" id="closeDrawerBtn" type="button" data-i18n="closeBtn">Close</button>
+            <h2>Run details &amp; log</h2>
+            <button class="btn compact subtle" id="closeDrawerBtn" type="button">Close</button>
           </div>
           <div id="preflightBody"></div>
-          <div style="border-top:1px solid var(--border-subtle);padding-top:8px">
+          <div class="drawer-log-section">
             <div class="section-head" style="margin-bottom:6px">
-              <strong style="font-size:13px" data-i18n="runLogTitle">Run log</strong>
+              <strong style="font-size:13px">Log</strong>
             </div>
             <div id="log" class="log-list"></div>
           </div>
@@ -268,10 +271,10 @@
         <button class="preflight-trigger" id="preflightTrigger" type="button" aria-expanded="false" aria-controls="preflightDrawer">
           <span class="preflight-status">
             <i class="status-dot" id="preflightDot" aria-hidden="true"></i>
-            <span id="preflightStatusLabel">Review</span>
-            <span class="preflight-text" id="preflightShortText">Add FASTQ files</span>
+            <span id="preflightStatusLabel"></span>
+            <span class="preflight-text" id="preflightShortText">No files loaded</span>
           </span>
-          <span class="section-meta" aria-hidden="true">▲</span>
+          <span class="section-meta" aria-hidden="true">Log ▲</span>
         </button>
 
         <div class="progress-wrap" id="progressWrap" style="display:none" aria-live="polite">
@@ -283,8 +286,8 @@
         </div>
 
         <div class="run-cta-row">
-          <button class="btn primary full" id="runBtn" type="button" data-i18n="runBtn">Run analysis</button>
-          <button class="btn danger" id="cancelBtn" type="button" style="display:none" data-i18n="cancelBtn">Cancel</button>
+          <button class="btn primary full" id="runBtn" type="button">Run analysis</button>
+          <button class="btn danger" id="cancelBtn" type="button" style="display:none">Cancel</button>
         </div>
       </div>
     </aside>
@@ -292,60 +295,68 @@
     <!-- Right Workspace -->
     <main class="workspace-main" id="workspaceMain">
       <div class="workspace-inner">
-        <!-- Zero-State Welcome Stage (hidden once results exist) -->
+        <!-- Unboxed Editorial Opening Stage -->
         <section class="welcome-stage" id="welcomeStage">
           <div class="welcome-head">
-            <h2 data-i18n="welcomeTitle">Analyze amplicon NGS directly in your browser</h2>
-            <p data-i18n="welcomeDesc">Runs locally via Web Worker with Gotoh affine-gap alignment, Dual-Ref Prime Editing calling, and Prism-ready exports. Sequencing files never leave your computer.</p>
+            <svg class="stage-glyph" width="44" height="20" viewBox="0 0 44 20" fill="none" aria-hidden="true">
+              <rect x="0" y="9" width="5" height="11" rx="1.5" fill="#111214"/>
+              <rect x="8" y="2" width="5" height="18" rx="1.5" fill="#1d4ed8"/>
+              <rect x="16" y="6" width="5" height="14" rx="1.5" fill="#111214"/>
+              <rect x="24" y="11" width="5" height="9" rx="1.5" fill="#be123c"/>
+              <rect x="32" y="5" width="5" height="15" rx="1.5" fill="#6d28d9"/>
+            </svg>
+            <h2>Drop sequencing files to begin</h2>
+            <p>Quantify base editing, prime editing, and CRISPR indels from amplicon FASTQ reads.</p>
           </div>
-          <div class="welcome-steps">
-            <div class="welcome-step">
-              <h3 data-i18n="step1Title">1. Configure assay</h3>
-              <p data-i18n="step1Desc">Select Custom, Cas, TALE, or Prime and paste your WT reference (or drop a Setting CSV).</p>
-            </div>
-            <div class="welcome-step">
-              <h3 data-i18n="step2Title">2. Add FASTQ files</h3>
-              <p data-i18n="step2Desc">Drop single files, R1/R2 pairs, joined reads, or an entire 96-well plate folder.</p>
-            </div>
-            <div class="welcome-step">
-              <h3 data-i18n="step3Title">3. Inspect &amp; export</h3>
-              <p data-i18n="step3Desc">Filter low-depth wells, mask endogenous SNPs in one click, and copy matrices straight into Prism or Excel.</p>
+
+          <div id="stageDrop" class="stage-drop" role="region" aria-label="Drop sequencing files">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 16V4"/>
+              <path d="m7 9 5-5 5 5"/>
+              <path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/>
+            </svg>
+            <strong>Drop .fastq, .fastq.gz, folder, or Setting CSV</strong>
+            <div class="stage-drop-links">
+              <button class="text-action" id="stagePickBtn" type="button">Choose files</button>
+              <span aria-hidden="true">·</span>
+              <button class="text-action" id="stageFolderBtn" type="button">Choose folder</button>
+              <span aria-hidden="true">·</span>
+              <button class="text-action" id="stageCsvBtn" type="button">Import Setting CSV</button>
             </div>
           </div>
-          <div class="welcome-actions">
-            <button class="btn primary" id="welcomeBaseDemoBtn" type="button" data-i18n="tryBaseDemo">Try Base Edit demo</button>
-            <button class="btn" id="welcomePrimeDemoBtn" type="button" data-i18n="tryPrimeDemo">Try Prime Indel demo</button>
-            <button class="btn" id="welcomeBenchmarkBtn" type="button" data-i18n="tryBenchmark">Load EMX1 benchmark</button>
+
+          <div class="welcome-examples">
+            <span class="examples-label">Examples</span>
+            <button class="inline-example" id="welcomeBaseDemoBtn" type="button">Base editing</button>
+            <span aria-hidden="true">·</span>
+            <button class="inline-example" id="welcomePrimeDemoBtn" type="button">Prime editing (-5 bp)</button>
+            <span aria-hidden="true">·</span>
+            <button class="inline-example" id="welcomeBenchmarkBtn" type="button">EMX1 benchmark (25k)</button>
           </div>
         </section>
 
-        <!-- Active Results Workspace (hidden until results exist) -->
-        <div id="resultsContainer" style="display:none;gap:14px">
+        <!-- Active Results Workspace -->
+        <div id="resultsContainer" style="display:none;gap:16px">
           <section class="kpi-strip" aria-label="Run summary metrics">
             <div class="kpi-cell">
-              <span class="kpi-label" data-i18n="kpiSamples">Samples</span>
+              <span class="kpi-label">Samples</span>
               <strong class="kpi-value" id="metricSamples">0</strong>
               <span class="kpi-sub tabular" id="metricSamplesHint"></span>
             </div>
             <div class="kpi-cell">
-              <span class="kpi-label" data-i18n="kpiAligned">Aligned reads</span>
+              <span class="kpi-label">Aligned reads</span>
               <strong class="kpi-value" id="metricPassed">0</strong>
               <span class="kpi-sub" id="metricPassedHint"></span>
             </div>
             <div class="kpi-cell">
-              <span class="kpi-label" data-i18n="kpiMedianDepth">Median depth</span>
+              <span class="kpi-label">Median depth</span>
               <strong class="kpi-value" id="metricDepth">0</strong>
               <span class="kpi-sub" id="metricDepthHint"></span>
             </div>
             <div class="kpi-cell">
-              <span class="kpi-label" id="metricMaxLabel" data-i18n="kpiTopTarget">Top Target Edit %</span>
+              <span class="kpi-label" id="metricMaxLabel">Top Target Edit %</span>
               <strong class="kpi-value accent" id="metricMax">0.0%</strong>
               <span class="kpi-sub" id="metricMaxHint"></span>
-            </div>
-            <div class="kpi-cell">
-              <span class="kpi-label" data-i18n="kpiAlerts">QC alerts</span>
-              <strong class="kpi-value" id="metricWarn">0</strong>
-              <span class="kpi-sub" id="metricWarnHint"></span>
             </div>
           </section>
 
@@ -354,7 +365,7 @@
           <section class="results-surface">
             <div class="heatmap-bar">
               <div class="heatmap-title-group">
-                <h2 id="heatmapTitle" data-i18n="heatmapHeading">Mutation heatmap</h2>
+                <h2 id="heatmapTitle">Mutation heatmap</h2>
                 <p id="figureSubtitle"></p>
               </div>
 
@@ -362,9 +373,9 @@
                 <select id="siteSelect" class="ctrl-select" aria-label="Displayed site" style="display:none"></select>
 
                 <div class="segmented" id="cropSegment" role="radiogroup" aria-label="Heatmap window">
-                  <button class="seg-opt" type="button" role="radio" data-crop="full" aria-checked="false" data-i18n="windowFull">Full</button>
-                  <button class="seg-opt active" type="button" role="radio" data-crop="target20" aria-checked="true" data-i18n="window20">±20 bp</button>
-                  <button class="seg-opt" type="button" role="radio" data-crop="target10" aria-checked="false" data-i18n="window10">±10 bp</button>
+                  <button class="seg-opt" type="button" role="radio" data-crop="full" aria-checked="false">Full</button>
+                  <button class="seg-opt active" type="button" role="radio" data-crop="target20" aria-checked="true">±20 bp</button>
+                  <button class="seg-opt" type="button" role="radio" data-crop="target10" aria-checked="false">±10 bp</button>
                 </div>
                 <select id="cropSelect" class="sr-only" aria-hidden="true" tabindex="-1">
                   <option value="full">Full</option>
@@ -373,63 +384,63 @@
                 </select>
 
                 <select id="signalMode" class="ctrl-select" aria-label="Displayed edit signal">
-                  <option value="all" data-i18n="signalAll">All edits (sub + indel)</option>
-                  <option value="substitution" data-i18n="signalSub">Substitutions only</option>
-                  <option value="expected" data-i18n="signalExpected">Expected base edit</option>
-                  <option value="indel" data-i18n="signalIndel">Indels only (del + ins)</option>
-                  <option value="deletion" data-i18n="signalDel">Deletions only</option>
-                  <option value="insertion" data-i18n="signalIns">Insertions only</option>
-                  <option value="intended" data-i18n="signalIntended">Prime intended edits</option>
-                  <option value="unwanted" data-i18n="signalUnwanted">Prime unwanted edits</option>
+                  <option value="all">All edits (sub + indel)</option>
+                  <option value="substitution">Substitutions only</option>
+                  <option value="expected">Expected base edit</option>
+                  <option value="indel">Indels only</option>
+                  <option value="deletion">Deletions only</option>
+                  <option value="insertion">Insertions only</option>
+                  <option value="intended">Prime intended edits</option>
+                  <option value="unwanted">Prime unwanted edits</option>
                 </select>
 
                 <select id="scaleSelect" class="ctrl-select" aria-label="Color scale max">
-                  <option value="50" data-i18n="scale50">Scale 50%</option>
-                  <option value="0" data-i18n="scaleAuto">Scale Auto</option>
-                  <option value="20" data-i18n="scale20">Scale 20%</option>
-                  <option value="100" data-i18n="scale100">Scale 100%</option>
+                  <option value="50">Scale 50%</option>
+                  <option value="0">Scale Auto</option>
+                  <option value="20">Scale 20%</option>
+                  <option value="100">Scale 100%</option>
                 </select>
 
                 <select id="controlSelect" class="ctrl-select" aria-label="Background subtraction control">
-                  <option value="" data-i18n="bgRaw">Bg: Raw</option>
+                  <option value="">Bg: Raw</option>
                 </select>
 
                 <div class="zoom-group" aria-label="Heatmap zoom">
                   <button id="zoomOutBtn" type="button" aria-label="Zoom out">-</button>
                   <span class="zoom-readout" id="zoomLabel">Fit</span>
                   <button id="zoomInBtn" type="button" aria-label="Zoom in">+</button>
-                  <button id="zoomFitBtn" type="button" data-i18n="zoomFit">Fit</button>
+                  <button id="zoomFitBtn" type="button">Fit</button>
                   <button id="zoomResetBtn" type="button">100%</button>
                 </div>
 
                 <details class="menu" id="heatmapExportMenu">
-                  <summary class="btn compact" data-i18n="exportMenu">Export</summary>
+                  <summary class="btn compact">Export</summary>
                   <div class="menu-panel">
-                    <button class="menu-item" type="button" id="visiblePngBtn" data-i18n="expVisiblePng">Visible PNG</button>
-                    <button class="menu-item" type="button" data-heatmap-action="current-svg" data-i18n="expCurrentSvg">Current-view SVG</button>
-                    <button class="menu-item" type="button" data-heatmap-action="current-png" data-i18n="expCurrentPng">Current-view PNG</button>
-                    <button class="menu-item" type="button" data-heatmap-action="full-svg" data-i18n="expFullSvg">Full-amplicon SVG</button>
-                    <button class="menu-item" type="button" data-heatmap-action="full-png" data-i18n="expFullPng">Full-amplicon PNG</button>
+                    <button class="menu-item" type="button" id="visiblePngBtn">Visible PNG</button>
+                    <button class="menu-item" type="button" data-heatmap-action="current-svg">Current-view SVG</button>
+                    <button class="menu-item" type="button" data-heatmap-action="current-png">Current-view PNG</button>
+                    <button class="menu-item" type="button" data-heatmap-action="full-svg">Full-amplicon SVG</button>
+                    <button class="menu-item" type="button" data-heatmap-action="full-png">Full-amplicon PNG</button>
                     <div class="menu-divider"></div>
-                    <button class="menu-item" type="button" id="sortBtn" data-i18n="toggleSortMax">Sort by max edit</button>
-                    <button class="menu-item" type="button" id="copySettingsBtn" data-i18n="copySettings">Copy settings JSON</button>
+                    <button class="menu-item" type="button" id="sortBtn">Sort by max edit</button>
+                    <button class="menu-item" type="button" id="copySettingsBtn">Copy settings JSON</button>
                   </div>
                 </details>
               </div>
             </div>
 
             <div id="figureWrap" class="figure-wrap"></div>
-            <div id="bgVisualStrip" class="bg-visual-strip" data-i18n="bgVisualNote">Bg subtraction applies to Heatmap &amp; Inspector only; exported CSVs stay raw.</div>
+            <div id="bgVisualStrip" class="bg-visual-strip">Background subtraction applies to the heatmap and inspector only; exported CSVs remain raw.</div>
             <div id="cellInspector" class="cell-inspector"></div>
 
             <div class="tab-bar" role="tablist" aria-label="Result views">
-              <button class="tab-btn active" role="tab" aria-selected="true" data-tab="overview" type="button" data-i18n="tabOverview">Overview</button>
-              <button class="tab-btn" role="tab" aria-selected="false" data-tab="qc" type="button" data-i18n="tabQc">QC</button>
-              <button class="tab-btn" role="tab" aria-selected="false" data-tab="mutation" type="button" data-i18n="tabMutation">Positions</button>
-              <button class="tab-btn" role="tab" aria-selected="false" data-tab="alleles" type="button" data-i18n="tabAlleles">Alleles</button>
-              <button class="tab-btn" role="tab" aria-selected="false" data-tab="charts" type="button" data-i18n="tabCharts">Charts</button>
-              <button class="tab-btn" role="tab" aria-selected="false" data-tab="samples" type="button" data-i18n="tabSamples">Samples</button>
-              <button class="tab-btn" role="tab" aria-selected="false" data-tab="export" type="button" data-i18n="tabExport">Export</button>
+              <button class="tab-btn active" role="tab" aria-selected="true" data-tab="overview" type="button">Overview</button>
+              <button class="tab-btn" role="tab" aria-selected="false" data-tab="qc" type="button">QC</button>
+              <button class="tab-btn" role="tab" aria-selected="false" data-tab="mutation" type="button">Positions</button>
+              <button class="tab-btn" role="tab" aria-selected="false" data-tab="alleles" type="button">Alleles</button>
+              <button class="tab-btn" role="tab" aria-selected="false" data-tab="charts" type="button">Charts</button>
+              <button class="tab-btn" role="tab" aria-selected="false" data-tab="samples" type="button">Samples</button>
+              <button class="tab-btn" role="tab" aria-selected="false" data-tab="export" type="button">Export</button>
             </div>
 
             <div id="tabBody" class="tab-body"></div>
@@ -443,8 +454,8 @@
   <div id="rulerModal" class="ruler-modal" role="dialog" aria-modal="true" aria-label="Expanded amplicon sequence ruler">
     <div class="ruler-modal-card">
       <div class="section-head">
-        <h2 data-i18n="refLabel">Reference amplicon sequence</h2>
-        <button class="btn compact" id="closeRulerModalBtn" type="button" data-i18n="collapseRuler">Compact</button>
+        <h2>Reference sequence</h2>
+        <button class="btn compact" id="closeRulerModalBtn" type="button">Done</button>
       </div>
       <div id="refRulerExpanded" class="ruler-box"></div>
     </div>
