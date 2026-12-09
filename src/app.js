@@ -198,6 +198,7 @@ const state = {
   lastRulerClickPos: null,
   importedExtraSites: [],
   importedPrimaryRange: null,
+  importedSpacerWindow: '',
   mutationFilterSample: '',
   mutationTargetOnly: false,
   alleleTopN: 12,
@@ -230,24 +231,23 @@ const COPY = {
   qcAlertJoin: (n) => `<70% paired-end merge rate in ${n} sample${n === 1 ? '' : 's'}.`,
   presetsPlaceholder: 'Presets',
   rulerHint: 'Click base to toggle target (Shift+click range)',
-  casSpacer: 'Spacer / guide sequence',
+  casSpacer: 'Spacer sequence',
   casSpacerPh: '20 nt guide sequence',
   casPam: 'PAM pattern',
-  casWindow: 'Editing window in spacer',
-  taleLeft: 'Left TALE binding site',
+  taleLeft: 'Left TALE site',
   taleLeftPh: 'Left TALE binding sequence',
-  taleRight: 'Right TALE binding site',
+  taleRight: 'Right TALE site',
   taleRightPh: 'Right TALE binding sequence',
-  taleSpacer: 'Spacer fallback (optional)',
+  taleSpacer: 'Spacer fallback',
   talePadding: 'Spacer padding (bp)',
   primeEditedSeq: 'Intended edited sequence',
   primeEditedPh: 'Paste edited amplicon or local sequence',
-  primeEdits: 'Intended edits (optional if sequence pasted)',
+  primeEdits: 'Intended edits',
   primeEditsPh: 'e.g. C45T, 52insATG, del61-63',
   primeWindow: 'PE window (+/- bp)',
   primeIgnore: 'Ignore positions',
   primeIgnorePh: 'e.g. 131 or 1-24',
-  primeScaffold: 'pegRNA scaffold (optional)',
+  primeScaffold: 'pegRNA scaffold',
   primeScaffoldPh: 'Checks RT scaffold incorporation',
   scafSpCas9: 'SpCas9 WT',
   scafFE: 'SpCas9 FE',
@@ -568,40 +568,35 @@ function syncSignalModeOptions(assayType = els.assayType?.value) {
 function renderAssayFields() {
   const type = els.assayType.value;
   const value = (id, fallback) => $(id)?.value ?? fallback;
+  const opt = ' <span class="opt-tag">(optional)</span>';
   if (type === 'cas') {
     els.assayFields.innerHTML = `
-      <div class="inline-2">
-        <div class="field">
-          <label for="casSpacer">${escapeHtml(t('casSpacer'))}</label>
-          <input id="casSpacer" value="${escapeHtml(value('casSpacer', ''))}" placeholder="${escapeHtml(t('casSpacerPh'))}">
-        </div>
-        <div class="field">
-          <label for="casPam">${escapeHtml(t('casPam'))}</label>
-          <input id="casPam" value="${escapeHtml(value('casPam', 'NGG'))}" placeholder="NGG, TTTV">
-        </div>
+      <div class="field">
+        <label for="casSpacer">${escapeHtml(t('casSpacer'))}${opt}</label>
+        <input id="casSpacer" value="${escapeHtml(value('casSpacer', ''))}" placeholder="${escapeHtml(t('casSpacerPh'))}">
       </div>
       <div class="field">
-        <label for="casWindow">${escapeHtml(t('casWindow'))}</label>
-        <input id="casWindow" value="${escapeHtml(value('casWindow', '4-8'))}" placeholder="4-8, 4-13">
+        <label for="casPam">${escapeHtml(t('casPam'))}${opt}</label>
+        <input id="casPam" value="${escapeHtml(value('casPam', 'NGG'))}" placeholder="NGG, TTTV">
       </div>
     `;
   } else if (type === 'tale') {
     els.assayFields.innerHTML = `
       <div class="field">
-        <label for="taleLeft">${escapeHtml(t('taleLeft'))}</label>
+        <label for="taleLeft">${escapeHtml(t('taleLeft'))}${opt}</label>
         <input id="taleLeft" value="${escapeHtml(value('taleLeft', ''))}" placeholder="${escapeHtml(t('taleLeftPh'))}">
       </div>
       <div class="field">
-        <label for="taleRight">${escapeHtml(t('taleRight'))}</label>
+        <label for="taleRight">${escapeHtml(t('taleRight'))}${opt}</label>
         <input id="taleRight" value="${escapeHtml(value('taleRight', ''))}" placeholder="${escapeHtml(t('taleRightPh'))}">
       </div>
       <div class="inline-2">
         <div class="field">
-          <label for="taleSpacer">${escapeHtml(t('taleSpacer'))}</label>
+          <label for="taleSpacer">${escapeHtml(t('taleSpacer'))}${opt}</label>
           <input id="taleSpacer" value="${escapeHtml(value('taleSpacer', ''))}" placeholder="Spacer-only">
         </div>
         <div class="field">
-          <label for="talePadding">${escapeHtml(t('talePadding'))}</label>
+          <label for="talePadding">${escapeHtml(t('talePadding'))}${opt}</label>
           <input id="talePadding" type="number" min="0" step="1" value="${escapeHtml(value('talePadding', '0'))}">
         </div>
       </div>
@@ -609,25 +604,25 @@ function renderAssayFields() {
   } else if (type === 'prime') {
     els.assayFields.innerHTML = `
       <div class="field">
-        <label for="primeEditedSeq">${escapeHtml(t('primeEditedSeq'))}</label>
+        <label for="primeEditedSeq">${escapeHtml(t('primeEditedSeq'))}${opt}</label>
         <textarea id="primeEditedSeq" class="short" spellcheck="false" placeholder="${escapeHtml(t('primeEditedPh'))}">${escapeHtml(value('primeEditedSeq', ''))}</textarea>
       </div>
       <div class="field">
-        <label for="primeEdits">${escapeHtml(t('primeEdits'))}</label>
+        <label for="primeEdits">${escapeHtml(t('primeEdits'))}${opt}</label>
         <input id="primeEdits" value="${escapeHtml(value('primeEdits', ''))}" placeholder="${escapeHtml(t('primeEditsPh'))}">
       </div>
       <div class="inline-2">
         <div class="field">
-          <label for="primeWindow">${escapeHtml(t('primeWindow'))}</label>
+          <label for="primeWindow">${escapeHtml(t('primeWindow'))}${opt}</label>
           <input id="primeWindow" type="number" min="0" max="200" step="1" value="${escapeHtml($('primeWindow') ? $('primeWindow').value : '15')}">
         </div>
         <div class="field">
-          <label for="primeIgnore">${escapeHtml(t('primeIgnore'))}</label>
+          <label for="primeIgnore">${escapeHtml(t('primeIgnore'))}${opt}</label>
           <input id="primeIgnore" value="${escapeHtml(value('primeIgnore', ''))}" placeholder="${escapeHtml(t('primeIgnorePh'))}">
         </div>
       </div>
       <div class="field">
-        <label for="primeScaffold">${escapeHtml(t('primeScaffold'))}</label>
+        <label for="primeScaffold">${escapeHtml(t('primeScaffold'))}${opt}</label>
         <input id="primeScaffold" value="${escapeHtml(value('primeScaffold', ''))}" placeholder="${escapeHtml(t('primeScaffoldPh'))}">
         <div class="quick-chips">
           <button class="chip-action" type="button" data-scaffold-preset="wt">${escapeHtml(t('scafSpCas9'))}</button>
@@ -645,11 +640,12 @@ function renderAssayFields() {
 
 function collectAssayValuesFromUi() {
   const type = els.assayType.value;
+  const casSpacer = type === 'cas' ? normalizeSeq($('casSpacer')?.value || '') : '';
   return {
     type,
-    spacer: type === 'cas' ? normalizeSeq($('casSpacer')?.value || '') : '',
+    spacer: casSpacer,
     pam: type === 'cas' ? normalizePattern($('casPam')?.value || '') : '',
-    spacerWindow: type === 'cas' ? ($('casWindow')?.value || '4-8') : '',
+    spacerWindow: type === 'cas' ? (state.importedSpacerWindow || (casSpacer ? `1-${casSpacer.length}` : '')) : '',
     preferManualTargets: els.targets?.dataset?.manualOverride === '1',
     left: type === 'tale' ? normalizeSeq($('taleLeft')?.value || '') : '',
     right: type === 'tale' ? normalizeSeq($('taleRight')?.value || '') : '',
@@ -667,18 +663,22 @@ function applyImportedAssayValues(assayType, values) {
   if (assayType === 'cas') {
     if ($('casSpacer')) $('casSpacer').value = values.spacer || '';
     if ($('casPam')) $('casPam').value = values.pam || '';
-    if ($('casWindow')) $('casWindow').value = values.spacerWindow || '4-8';
+    state.importedSpacerWindow = values.spacerWindow || '';
   } else if (assayType === 'tale') {
+    state.importedSpacerWindow = '';
     if ($('taleLeft')) $('taleLeft').value = values.left || '';
     if ($('taleRight')) $('taleRight').value = values.right || '';
     if ($('taleSpacer')) $('taleSpacer').value = values.taleSpacer || '';
     if ($('talePadding')) $('talePadding').value = values.padding || '0';
   } else if (assayType === 'prime') {
+    state.importedSpacerWindow = '';
     if ($('primeEditedSeq')) $('primeEditedSeq').value = values.primeEditedSequence || '';
     if ($('primeEdits')) $('primeEdits').value = values.primeEdits || '';
     if ($('primeIgnore')) $('primeIgnore').value = values.primeIgnore || '';
     if ($('primeWindow')) $('primeWindow').value = values.primeWindow == null ? '15' : String(values.primeWindow).trim();
     if ($('primeScaffold')) $('primeScaffold').value = values.primeScaffold || '';
+  } else {
+    state.importedSpacerWindow = '';
   }
 }
 
@@ -1070,13 +1070,13 @@ function renderPreflight() {
   if (state.files.length && sampleRange.active && !sampleRange.warning && !groups.length) warnings.push('No sample groups match the sample number filter.');
   if (state.files.length && siteConfigs.length === 1 && expectedCount && groups.length && groups.length !== expectedCount) warnings.push(`Expected ${expectedCount} samples, found ${groups.length}.`);
   if (groups.some((group) => group.kinds && group.kinds.has('joined') && group.kinds.has('raw'))) warnings.push('Joined and raw FASTQ files mixed; joined takes precedence.');
-  if (state.files.length && reference.length >= 20 && !targetPositions.length && !hasSpacerAnnotation) warnings.push('No target positions defined.');
   if (settings.assayType !== 'prime' && ['intended', 'unwanted'].includes(settings.signalMode)) warnings.push('Switch heatmap signal to a non-Prime mode.');
-  if (state.files.length && settings.targetWarning) warnings.push(settings.targetWarning);
+  const hasRealTargetWarn = Boolean(settings.targetWarning && !/no spacer\/guide sequence|no binding site or spacer sequence/i.test(settings.targetWarning));
+  if (state.files.length && hasRealTargetWarn) warnings.push(settings.targetWarning);
   if (hasFiniteReadLimit(settings.readLimit)) warnings.push(`Read limit active (${formatInt(settings.readLimit)}/sample).`);
   if (state.files.some((file) => /\.gz$/i.test(file.name)) && !('DecompressionStream' in window)) warnings.push('Browser cannot decompress .gz files.');
 
-  const statusReady = reference.length >= 20 && groups.length > 0 && (targetPositions.length || hasSpacerAnnotation) && !settings.targetWarning && !sampleRange.warning && !warnings.some((item) => item.startsWith('Site manifest'));
+  const statusReady = reference.length >= 20 && groups.length > 0 && !hasRealTargetWarn && !sampleRange.warning && !warnings.some((item) => item.startsWith('Site manifest'));
   const isIdle = !state.files.length && warnings.length === 0;
   els.preflightDot.className = `status-dot ${statusReady ? 'good' : (isIdle ? 'idle' : 'warn')}`;
   els.preflightStatusLabel.textContent = statusReady ? t('preflightReady') : (isIdle ? '' : t('preflightReview'));
@@ -3184,6 +3184,7 @@ function loadDemo({ autoRun = false } = {}) {
   state.lastRunSec = '';
   state.importedExtraSites = [];
   state.importedPrimaryRange = null;
+  state.importedSpacerWindow = '';
   state.controlSampleBySite.clear();
   els.runName.value = 'Demo base editing run';
   els.siteName.value = 'Primary site';
@@ -3224,6 +3225,7 @@ function loadPrimeDemo({ autoRun = false } = {}) {
   state.lastRunSec = '';
   state.importedExtraSites = [];
   state.importedPrimaryRange = null;
+  state.importedSpacerWindow = '';
   state.controlSampleBySite.clear();
   els.runName.value = 'HEK3 -5bp Prime Editing Demo';
   els.siteName.value = 'HEK3_Del5';
@@ -3282,7 +3284,7 @@ async function loadPublicBenchmark({ autoRun = false } = {}) {
     setAssayTypeUi('cas');
     $('casSpacer').value = PUBLIC_BENCHMARK.spacer;
     $('casPam').value = PUBLIC_BENCHMARK.pam;
-    $('casWindow').value = PUBLIC_BENCHMARK.spacerWindow;
+    state.importedSpacerWindow = PUBLIC_BENCHMARK.spacerWindow;
     els.signalMode.value = 'substitution';
     syncSignalModeOptions('cas');
     updateAdvSummaryMeta();
@@ -3317,6 +3319,7 @@ function clearRun() {
   state.lastRunSec = '';
   state.importedExtraSites = [];
   state.importedPrimaryRange = null;
+  state.importedSpacerWindow = '';
   state.labels.clear();
   state.controlSampleBySite.clear();
   state.pinnedControlBySite.clear();
@@ -3437,6 +3440,7 @@ function bindEvents() {
     if (!btn) return;
     const nextType = btn.dataset.assay;
     if (nextType === els.assayType.value) return;
+    state.importedSpacerWindow = '';
     els.targets.dataset.manualOverride = '';
     if (['cas', 'tale', 'prime'].includes(nextType)) els.targets.value = '';
     setAssayTypeUi(nextType);
@@ -3620,7 +3624,10 @@ function bindEvents() {
 
   const onAssayFieldChange = (e) => {
     // Only auto-clear targets for Cas/Prime edits (never wipe manual TALE targets unexpectedly!)
-    if (e.target && ['casSpacer', 'casPam', 'casWindow', 'primeEditedSeq', 'primeEdits'].includes(e.target.id)) {
+    if (e.target && ['casSpacer', 'casPam'].includes(e.target.id)) {
+      state.importedSpacerWindow = '';
+    }
+    if (e.target && ['casSpacer', 'casPam', 'primeEditedSeq', 'primeEdits'].includes(e.target.id)) {
       els.targets.dataset.manualOverride = '';
       els.targets.value = '';
       syncAssayChrome();

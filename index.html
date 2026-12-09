@@ -87,7 +87,7 @@
           <div id="assayFields"></div>
 
           <div class="field" id="expectedEditField">
-            <label for="expectedEdit">Expected base edit</label>
+            <label for="expectedEdit">Expected base edit <span class="opt-tag">(optional)</span></label>
             <select id="expectedEdit">
               <option value="">Any substitution</option>
               <option value="A>G+T>C">A&gt;G + T&gt;C (TALED dual-strand)</option>
@@ -108,8 +108,8 @@
           </div>
 
           <div class="field" id="targetsField">
-            <label for="targets">Target positions (1-based)</label>
-            <input id="targets" value="" placeholder="e.g. 16,19 or 16-23">
+            <label for="targets">Target positions <span class="opt-tag">(optional)</span></label>
+            <input id="targets" value="" placeholder="1-based, e.g. 16,19 or 16-23">
           </div>
         </section>
 
@@ -200,24 +200,24 @@
                 <input id="minLen" type="number" min="1" step="1" value="30">
               </div>
               <div class="field">
-                <label for="readLimit">Read limit / sample</label>
+                <label for="readLimit">Read limit / sample <span class="opt-tag">(optional)</span></label>
                 <input id="readLimit" type="number" min="0" step="100" placeholder="All reads">
               </div>
             </div>
 
             <div class="inline-2">
               <div class="field">
-                <label for="sampleStart">First sample #</label>
+                <label for="sampleStart">First sample # <span class="opt-tag">(optional)</span></label>
                 <input id="sampleStart" type="number" min="0" step="1" placeholder="All">
               </div>
               <div class="field">
-                <label for="sampleEnd">Last sample #</label>
+                <label for="sampleEnd">Last sample # <span class="opt-tag">(optional)</span></label>
                 <input id="sampleEnd" type="number" min="0" step="1" placeholder="All">
               </div>
             </div>
 
             <div class="field">
-              <label for="expectedSampleCount">Expected samples</label>
+              <label for="expectedSampleCount">Expected samples <span class="opt-tag">(optional)</span></label>
               <input id="expectedSampleCount" type="number" min="1" step="1" placeholder="Optional">
             </div>
 
@@ -237,7 +237,7 @@
           </summary>
           <div class="acc-body">
             <div class="field">
-              <label for="siteManifest">Additional sites</label>
+              <label for="siteManifest">Additional sites <span class="opt-tag">(optional)</span></label>
               <textarea id="siteManifest" class="short" spellcheck="false" placeholder="site_B, ACGT..., 16-23&#10;site_C, ACGT..., 12,18,22"></textarea>
             </div>
             <div class="field" id="routingField">
